@@ -59,7 +59,7 @@ describe('fireAnalytics', () => {
     expect(res.remainingGap).toBe(0);
     expect(res.monthsToTarget).toBe(0);
     expect(res.yearsToTarget).toBe(0);
-    expect(res.formattedCountdown).toContain('已達成');
+    expect(res.formattedCountdown).toBe('已經達成');
     expect(res.dividendCoveragePercent).toBeGreaterThanOrEqual(100);
   });
 

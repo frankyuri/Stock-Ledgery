@@ -40,68 +40,55 @@ export function calculateRiskMetrics(
     return getEmptyMetrics();
   }
 
-  // 1. 找出所有持有標的與基準的時間交集
-  const dateMap = new Map<string, { [symbol: string]: number }>();
-
+  // 1. 各市場休市日不同：缺價的日子沿用前一個收盤價，報酬落在復市當天
+  const series = new Map<string, Map<string, number>>();
+  const dates = new Set<string>();
   for (const [symbol, candles] of candleMap.entries()) {
+    if (!holdingsWeights.has(symbol)) continue;
+    const prices = new Map<string, number>();
     for (const c of candles) {
       if (!c.close) continue;
-      const cur = dateMap.get(c.time) || {};
-      cur[symbol] = c.close;
-      dateMap.set(c.time, cur);
+      prices.set(c.time, c.close);
+      dates.add(c.time);
     }
+    if (prices.size > 0) series.set(symbol, prices);
   }
-
   const benchMap = new Map<string, number>();
-  for (const b of benchmarkCandles) {
-    if (b.close) {
-      benchMap.set(b.time, b.close);
-    }
-  }
+  for (const b of benchmarkCandles) if (b.close) benchMap.set(b.time, b.close);
 
-  // 按日期由舊到新排序
-  const sortedDates = Array.from(dateMap.keys()).sort();
-  if (sortedDates.length < 5) {
-    return getEmptyMetrics();
-  }
+  const sortedDates = Array.from(dates).sort();
+  if (sortedDates.length < 5) return getEmptyMetrics();
 
   // 2. 計算每日報酬率
   const portfolioReturns: { date: string; ret: number }[] = [];
   const benchmarkReturns: { date: string; ret: number }[] = [];
+  const last = new Map<string, number>();
+  // 基準可能比投組第一天更早有資料，先找出起始價
+  let benchLast = lastValueBefore(benchMap, sortedDates[0]);
 
-  for (let i = 1; i < sortedDates.length; i++) {
-    const prevDate = sortedDates[i - 1];
-    const currDate = sortedDates[i];
-
-    const prevPrices = dateMap.get(prevDate)!;
-    const currPrices = dateMap.get(currDate)!;
-
+  for (const date of sortedDates) {
     let dailyPortReturn = 0;
     let totalActiveWeight = 0;
-
-    for (const [sym, w] of holdingsWeights.entries()) {
-      const p0 = prevPrices[sym];
-      const p1 = currPrices[sym];
-      if (p0 != null && p1 != null && p0 > 0) {
-        const assetRet = (p1 - p0) / p0;
-        dailyPortReturn += w * assetRet;
+    for (const [sym, prices] of series) {
+      const prev = last.get(sym);
+      const price = prices.get(date) ?? prev;
+      if (price == null) continue;
+      if (prev != null) {
+        const w = holdingsWeights.get(sym) ?? 0;
+        dailyPortReturn += w * (price / prev - 1);
         totalActiveWeight += w;
       }
+      last.set(sym, price);
     }
 
-    // 若當天有標的停牌或缺值，按現有權重標準化
-    if (totalActiveWeight > 0) {
-      dailyPortReturn = dailyPortReturn / totalActiveWeight;
-      portfolioReturns.push({ date: currDate, ret: dailyPortReturn });
+    const benchPrice = benchMap.get(date) ?? benchLast;
+    const benchRet = benchLast != null && benchPrice != null ? benchPrice / benchLast - 1 : 0;
+    benchLast = benchPrice;
 
-      // 計算同日基準報酬
-      const bp0 = benchMap.get(prevDate);
-      const bp1 = benchMap.get(currDate);
-      if (bp0 != null && bp1 != null && bp0 > 0) {
-        benchmarkReturns.push({ date: currDate, ret: (bp1 - bp0) / bp0 });
-      } else {
-        benchmarkReturns.push({ date: currDate, ret: 0 });
-      }
+    // 還沒上市或沒資料的標的不計，權重依當天有資料的標的重新分配
+    if (totalActiveWeight > 0) {
+      portfolioReturns.push({ date, ret: dailyPortReturn / totalActiveWeight });
+      benchmarkReturns.push({ date, ret: benchRet });
     }
   }
 
@@ -202,6 +189,38 @@ export function calculateRiskMetrics(
     dataPointsCount: n,
     timeSeries,
   };
+}
+
+function lastValueBefore(map: Map<string, number>, date: string): number | undefined {
+  let found: string | undefined;
+  for (const key of map.keys()) if (key <= date && (!found || key > found)) found = key;
+  return found ? map.get(found) : undefined;
+}
+
+/**
+ * 個股相對基準的 Beta。只用兩邊都有開盤的日子；樣本不足 60 天回傳 undefined，
+ * 由呼叫端改用預設假設。
+ */
+export function calculateBeta(asset: Candle[], benchmark: Candle[]): number | undefined {
+  const bench = new Map(benchmark.filter((c) => c.close > 0).map((c) => [c.time, c.close]));
+  const common = asset.filter((c) => c.close > 0 && bench.has(c.time));
+  if (common.length < 61) return undefined;
+  const ra: number[] = [];
+  const rb: number[] = [];
+  for (let i = 1; i < common.length; i += 1) {
+    ra.push(common[i].close / common[i - 1].close - 1);
+    rb.push(bench.get(common[i].time)! / bench.get(common[i - 1].time)! - 1);
+  }
+  const mean = (xs: number[]) => xs.reduce((s, x) => s + x, 0) / xs.length;
+  const ma = mean(ra);
+  const mb = mean(rb);
+  let cov = 0;
+  let variance = 0;
+  for (let i = 0; i < ra.length; i += 1) {
+    cov += (ra[i] - ma) * (rb[i] - mb);
+    variance += (rb[i] - mb) ** 2;
+  }
+  return variance > 0 ? round(cov / variance, 2) : undefined;
 }
 
 function getEmptyMetrics(): RiskMetrics {

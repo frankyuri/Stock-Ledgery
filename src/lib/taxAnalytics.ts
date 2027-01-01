@@ -1,4 +1,7 @@
+import type { Transaction } from '@/types/stock';
 import type { HoldingDividendAnalysis } from './dividendForecast';
+import { isTaiwanSymbol, type FxRates } from './fx';
+import { tradeRate } from './ledgerTotals';
 
 // 台灣與美國稅務相關基準常數
 export const NHI_SECOND_GEN_THRESHOLD = 20_000; // 單筆扣繳門檻 NT$ 20,000
@@ -11,6 +14,14 @@ export const TW_DIVIDEND_SEPARATE_RATE = 0.28; // 28% 分開計稅
 
 export const US_WITHHOLDING_TAX_RATE = 0.3; // 美股 30% 股息預扣稅
 export const UCITS_WITHHOLDING_TAX_RATE = 0.15; // 愛爾蘭 UCITS ETF 15% 預扣稅
+
+/** 發放時就會先扣掉的部分：台股單筆達門檻扣補充保費，美股預扣 30% */
+export function withheldDividendTax(symbol: string, currency: string, gross: number): number {
+  if (isTaiwanSymbol(symbol)) {
+    return gross >= NHI_SECOND_GEN_THRESHOLD ? Math.round(gross * NHI_SECOND_GEN_RATE) : 0;
+  }
+  return currency === 'USD' ? Math.round(gross * US_WITHHOLDING_TAX_RATE * 100) / 100 : 0;
+}
 
 export const OVERSEAS_INCOME_DECLARATION_THRESHOLD = 1_000_000; // 申報門檻 NT$ 100 萬
 export const OVERSEAS_INCOME_AMT_EXEMPTION = 7_500_000; // 2024起最低稅負制免稅額 NT$ 750 萬
@@ -46,12 +57,13 @@ export interface TaiwanDividendTaxBracketOption {
   label: string;
 }
 
+/** 115 年度（2026 年所得，2027 年 5 月申報）綜所稅級距，依物價指數調整後公告 */
 export const TAIWAN_TAX_BRACKETS: TaiwanDividendTaxBracketOption[] = [
-  { rate: 0.05, label: '5% (所得淨額 0 ~ 59 萬)' },
-  { rate: 0.12, label: '12% (所得淨額 59 ~ 133 萬)' },
-  { rate: 0.2, label: '20% (所得淨額 133 ~ 266 萬)' },
-  { rate: 0.3, label: '30% (所得淨額 266 ~ 498 萬)' },
-  { rate: 0.4, label: '40% (所得淨額 498 萬以上)' },
+  { rate: 0.05, label: '5%（所得淨額 61 萬以下）' },
+  { rate: 0.12, label: '12%（61 萬～138 萬）' },
+  { rate: 0.2, label: '20%（138 萬～277 萬）' },
+  { rate: 0.3, label: '30%（277 萬～519 萬）' },
+  { rate: 0.4, label: '40%（519 萬以上）' },
 ];
 
 export interface TaiwanDividendTaxStrategyReport {
@@ -253,12 +265,12 @@ export function analyzeTaiwanDividendTaxStrategy(
   let explanation = '';
   if (isConsolidatedBetter) {
     if (consolidatedNet < 0) {
-      explanation = `因您的綜所稅邊際稅率為 ${(marginalRate * 100).toFixed(0)}%，低於股利抵減率 8.5%，合併計稅不僅免繳股利稅，還可產生 NT$ ${Math.abs(consolidatedNet).toLocaleString()} 的退稅款！`;
+      explanation = `你的稅率 ${(marginalRate * 100).toFixed(0)}% 低於 8.5% 的抵減率，合併計稅不但不用繳股利稅，還能抵掉或退回 NT$ ${Math.abs(consolidatedNet).toLocaleString()}。`;
     } else {
-      explanation = `合併計稅享有 8.5% 抵減稅額，實質有效稅率僅 ${consolidatedEffectiveRate.toFixed(1)}%，相較 28% 分開計稅每年可多保留 NT$ ${taxDifference.toLocaleString()} 資金。`;
+      explanation = `合併計稅扣掉 8.5% 抵減後，實際稅率是 ${consolidatedEffectiveRate.toFixed(1)}%，比分開計稅少繳 NT$ ${taxDifference.toLocaleString()}。`;
     }
   } else {
-    explanation = `因您的所得淨額級距較高（邊際稅率高於 28%），採分開計稅（單一稅率 28%）較划算，相較合併計稅每年可節省 NT$ ${taxDifference.toLocaleString()} 稅負。`;
+    explanation = `你的稅率級距高，分開計稅的 28% 比較划算，比合併計稅少繳 NT$ ${taxDifference.toLocaleString()}。`;
   }
 
   return {
@@ -324,6 +336,27 @@ export function analyzeUSWithholdingTax(
     tenYearCompoundSavingsTWD,
     twentyYearCompoundSavingsTWD,
   };
+}
+
+/**
+ * 指定年度的海外所得（TWD）。最低稅負制按年度計算，不能把歷年損益加在一起；
+ * 同年度的財產交易損失可抵減交易所得，但不能抵減股利。
+ */
+export function overseasIncomeOfYear(
+  transactions: Transaction[],
+  year: number,
+  rates: FxRates,
+): { gain: number; dividends: number } {
+  let gain = 0;
+  let dividends = 0;
+  for (const t of transactions) {
+    if (isTaiwanStock(t.symbol) || !t.tradedAt.startsWith(`${year}-`)) continue;
+    const rate = tradeRate(t, 'TWD', rates);
+    if (rate == null) continue;
+    if (t.type === 'SELL') gain += (t.realizedGainLoss ?? 0) * rate;
+    if (t.type === 'DIVIDEND') dividends += t.shares * t.price * rate;
+  }
+  return { gain, dividends };
 }
 
 /**

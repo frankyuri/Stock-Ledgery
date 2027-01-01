@@ -1,3 +1,5 @@
+import { isTaiwanSymbol } from './fx';
+
 export interface TargetAllocationItem {
   symbol: string;
   name?: string;
@@ -58,7 +60,7 @@ export const REBALANCE_PRESETS: RebalancePreset[] = [
       { symbol: '0050.TW', name: '元大台灣50', targetWeight: 30 },
       { symbol: 'VTI', name: '整體美股市場 ETF', targetWeight: 40 },
       { symbol: 'QQQ', name: '那斯達克100 ETF', targetWeight: 20 },
-      { symbol: '00687B.TW', name: '國泰20年美債', targetWeight: 10 },
+      { symbol: '00687B.TWO', name: '國泰20年美債', targetWeight: 10 },
     ],
   },
   {
@@ -70,7 +72,7 @@ export const REBALANCE_PRESETS: RebalancePreset[] = [
       { symbol: '00878.TW', name: '國泰永續高股息', targetWeight: 30 },
       { symbol: '0056.TW', name: '元大高股息', targetWeight: 20 },
       { symbol: 'SCHD', name: '嘉信美國紅利股 ETF', targetWeight: 30 },
-      { symbol: '00679B.TW', name: '元大美債20年', targetWeight: 20 },
+      { symbol: '00679B.TWO', name: '元大美債20年', targetWeight: 20 },
     ],
   },
 ];
@@ -96,6 +98,7 @@ export const DEFAULT_REBALANCE_SETTINGS: RebalanceSettings = {
   shareLotSize: 'FRACTIONAL_OR_ODD',
 };
 
+/** currentPrice 與 marketValue 一律已換算成台幣；currency 只標示原本的計價幣別 */
 export interface HoldingPosition {
   symbol: string;
   name?: string;
@@ -103,6 +106,33 @@ export interface HoldingPosition {
   currentPrice: number;
   marketValue: number;
   currency: string;
+}
+
+/** 台股整張交易時一次 1,000 股（上市 .TW、上櫃 .TWO），其他市場以 1 股為單位 */
+export function lotStep(symbol: string, lotSize: RebalanceSettings['shareLotSize']): number {
+  return lotSize === 'ROUND_LOT' && isTaiwanSymbol(symbol) ? 1000 : 1;
+}
+
+/**
+ * 預估交易成本（TWD）。
+ * 台股：手續費 0.1425% × 折扣、最低 20 元；賣出證交稅個股 0.3%、ETF 0.1%、債券 ETF 免徵。
+ * 海外券商多為零手續費且無證交稅，以 0 計。
+ */
+export function estimateTradeCost(
+  symbol: string,
+  side: 'BUY' | 'SELL',
+  amount: number,
+  feeDiscount: number,
+): { fee: number; tax: number } {
+  if (!isTaiwanSymbol(symbol) || amount <= 0) return { fee: 0, tax: 0 };
+  const fee = Math.max(20, Math.round(amount * 0.001425 * feeDiscount));
+  return { fee, tax: side === 'SELL' ? Math.round(amount * taiwanSellTaxRate(symbol)) : 0 };
+}
+
+export function taiwanSellTaxRate(symbol: string): number {
+  const code = symbol.toUpperCase().replace(/\.TWO?$/, '');
+  if (/^00\d+B$/.test(code)) return 0;
+  return code.startsWith('00') ? 0.001 : 0.003;
 }
 
 export interface PositionDriftInfo {
@@ -289,7 +319,7 @@ export function calculateCashInRebalance(
   const items = targetSymbols.map((t) => {
     const h = holdingsMap.get(t.symbol);
     const currentShares = h?.shares ?? 0;
-    const currentPrice = h?.currentPrice ?? 1; // 避免除以零
+    const currentPrice = h?.currentPrice ?? 0; // 沒有報價就不給買進建議
     const currentMarketValue = h?.marketValue ?? 0;
     const actualWeight =
       currentTotal > 0
@@ -326,11 +356,8 @@ export function calculateCashInRebalance(
       if (it.shortfall <= 0 || it.currentPrice <= 0) continue;
       const proportion = it.shortfall / totalShortfall;
       const budget = Math.min(remainingCash, newCash * proportion);
-      let shares = Math.floor(budget / it.currentPrice);
-
-      if (lotSize === 'ROUND_LOT' && it.symbol.endsWith('.TW')) {
-        shares = Math.floor(shares / 1000) * 1000;
-      }
+      const step = lotStep(it.symbol, lotSize);
+      const shares = Math.floor(budget / it.currentPrice / step) * step;
 
       if (shares > 0) {
         it.recommendedShares = shares;
@@ -353,8 +380,7 @@ export function calculateCashInRebalance(
 
     for (const it of items) {
       if (it.currentPrice <= 0) continue;
-      const unitStep =
-        lotSize === 'ROUND_LOT' && it.symbol.endsWith('.TW') ? 1000 : 1;
+      const unitStep = lotStep(it.symbol, lotSize);
       const costStep = it.currentPrice * unitStep;
 
       if (remainingCash >= costStep) {
@@ -371,8 +397,7 @@ export function calculateCashInRebalance(
     }
 
     if (worstItem) {
-      const unitStep =
-        lotSize === 'ROUND_LOT' && worstItem.symbol.endsWith('.TW') ? 1000 : 1;
+      const unitStep = lotStep(worstItem.symbol, lotSize);
       worstItem.recommendedShares += unitStep;
       worstItem.cost += worstItem.currentPrice * unitStep;
       remainingCash -= worstItem.currentPrice * unitStep;
@@ -430,6 +455,7 @@ export function calculateFullRebalance(
   holdings: HoldingPosition[],
   targetAllocations: TargetAllocationItem[],
   feeDiscount: number = 0.6, // 券商手續費 6 折
+  lotSize: RebalanceSettings['shareLotSize'] = 'FRACTIONAL_OR_ODD',
 ): FullRebalanceResult {
   const totalValue = holdings.reduce((sum, h) => sum + h.marketValue, 0);
 
@@ -460,8 +486,13 @@ export function calculateFullRebalance(
     if (currentPrice <= 0) continue;
 
     const targetValue = (totalValue * targetWeight) / 100;
-    const targetShares = Math.round(targetValue / currentPrice);
-    const deltaShares = targetShares - currentShares;
+    const step = lotStep(sym, lotSize);
+    // 目標為 0 時全數賣出（含零股），否則調整量取整到交易單位
+    const deltaShares =
+      targetWeight === 0
+        ? -currentShares
+        : Math.round((targetValue / currentPrice - currentShares) / step) * step;
+    const targetShares = currentShares + deltaShares;
 
     let action: 'BUY' | 'SELL' | 'HOLD' = 'HOLD';
     let estimatedAmount = 0;
@@ -469,13 +500,10 @@ export function calculateFullRebalance(
     let tax = 0;
     let netCashFlow = 0;
 
-    const baseFeeRate = 0.001425 * feeDiscount;
-    const taxRate = sym.includes('00') ? 0.001 : 0.003; // 台股 ETF 0.1%，個股 0.3%
-
     if (deltaShares > 0) {
       action = 'BUY';
       estimatedAmount = deltaShares * currentPrice;
-      fee = Math.max(20, Math.round(estimatedAmount * baseFeeRate));
+      fee = estimateTradeCost(sym, 'BUY', estimatedAmount, feeDiscount).fee;
       netCashFlow = -(estimatedAmount + fee);
       totalBuyAmount += estimatedAmount;
       totalFeesAndTaxes += fee;
@@ -483,8 +511,7 @@ export function calculateFullRebalance(
       action = 'SELL';
       const sellShares = Math.abs(deltaShares);
       estimatedAmount = sellShares * currentPrice;
-      fee = Math.max(20, Math.round(estimatedAmount * baseFeeRate));
-      tax = Math.round(estimatedAmount * taxRate);
+      ({ fee, tax } = estimateTradeCost(sym, 'SELL', estimatedAmount, feeDiscount));
       netCashFlow = estimatedAmount - fee - tax;
       totalSellAmount += estimatedAmount;
       totalFeesAndTaxes += fee + tax;

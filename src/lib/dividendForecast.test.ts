@@ -95,6 +95,8 @@ describe('dividendForecast', () => {
       transactions,
       quotesMap,
       dividendsMap,
+      'USD',
+      { USD: 32 },
     );
 
     // AAPL: 100 shares * 1.0 = 100

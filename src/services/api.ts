@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { useAuthStore } from '@/store/useAuthStore';
 
-export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api/v1';
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -86,10 +86,17 @@ apiClient.interceptors.response.use(
       throw new Error('Refresh token failed');
     } catch (refreshErr) {
       processQueue(refreshErr, null);
-      useAuthStore.getState().logout();
+      // 斷線時不要登出：只有伺服器明確說權杖失效才算過期
+      const status = (refreshErr as { response?: { status?: number } })?.response?.status;
+      if (status === 401 || status === 403) useAuthStore.getState().expireSession();
       return Promise.reject(refreshErr);
     } finally {
       isRefreshing = false;
     }
   }
 );
+
+/** 後端回傳的錯誤說明；不是後端回的錯誤（例如斷線）就是 undefined */
+export function apiErrorMessage(err: unknown): string | undefined {
+  return axios.isAxiosError(err) ? err.response?.data?.error?.message : undefined;
+}

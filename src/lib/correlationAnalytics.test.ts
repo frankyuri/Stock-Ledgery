@@ -133,7 +133,7 @@ describe('correlationAnalytics', () => {
 
     expect(health.overallScore).toBeLessThan(65);
     expect(['C', 'D']).toContain(health.grade);
-    expect(health.warnings.some((w) => w.includes('超過 25%'))).toBe(true);
+    expect(health.warnings.some((w) => w.includes('最大的一檔占 68%'))).toBe(true);
     expect(health.recommendations.length).toBeGreaterThan(0);
   });
 });

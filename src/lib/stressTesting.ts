@@ -22,7 +22,7 @@ export interface StressScenario {
 export const HISTORICAL_SCENARIOS: StressScenario[] = [
   {
     id: 'GFC_2008',
-    name: '2008 全球金融海嘯 (Subprime Crisis)',
+    name: '2008 全球金融海嘯',
     period: '2007/10 ~ 2009/03',
     description: '雷曼兄弟倒閉引發全球流動性枯竭，標普500大跌50.8%，台股重挫53.2%，全球股市系統性大崩盤。',
     marketImpact: {
@@ -37,7 +37,7 @@ export const HISTORICAL_SCENARIOS: StressScenario[] = [
   },
   {
     id: 'COVID_2020',
-    name: '2020 疫情全球閃崩 (COVID Crash)',
+    name: '2020 疫情崩跌',
     period: '2020/02 ~ 2020/03',
     description: '全球供應鏈中斷與封城危機，美股一個月內觸發4次熔斷，但其後因無限QE而快速強力反彈。',
     marketImpact: {
@@ -52,7 +52,7 @@ export const HISTORICAL_SCENARIOS: StressScenario[] = [
   },
   {
     id: 'RATE_HIKE_2022',
-    name: '2022 通膨飆升與鷹派升息 (Rate Hike & Tech Rout)',
+    name: '2022 通膨與升息',
     period: '2022/01 ~ 2022/10',
     description: '40年最高通膨迫使聯準會激進升息，成長型科技股與加密資產大幅去槓桿，股債雙殺。',
     marketImpact: {
@@ -67,7 +67,7 @@ export const HISTORICAL_SCENARIOS: StressScenario[] = [
   },
   {
     id: 'DOTCOM_2000',
-    name: '2000 網路科技泡沫破裂 (Dot-Com Bubble)',
+    name: '2000 網路泡沫',
     period: '2000/03 ~ 2002/10',
     description: '科技股估值全面破滅，那斯達克跌幅達78%，台股跌幅67%，傳統價值型與傳產股相對具防禦力。',
     marketImpact: {
@@ -115,7 +115,7 @@ export function estimateAssetRiskProfile(symbol: string): {
   const s = symbol.toUpperCase().trim();
   const isTaiwan = s.endsWith('.TW') || s.endsWith('.TWO');
 
-  if (s === 'CASH' || s.startsWith('BND') || s.startsWith('AGG') || s.startsWith('TLT') || s.startsWith('00679B')) {
+  if (s === 'CASH' || s.startsWith('BND') || s.startsWith('AGG') || s.startsWith('TLT') || /^00\d+B\.TWO?$/.test(s)) {
     return { isTaiwan, isTechOrGrowth: false, isDefensiveOrDividend: false, isBondOrCash: true, defaultBeta: 0.1 };
   }
 
@@ -139,6 +139,7 @@ export function estimateAssetRiskProfile(symbol: string): {
  */
 export function evaluateStressScenario(
   scenario: StressScenario,
+  /** beta 為個股相對所屬市場（台股對加權、其餘對 S&P 500）的實測值 */
   holdings: Array<{ symbol: string; name?: string; marketValue: number; beta?: number }>,
 ): ScenarioResult {
   const totalMarketValue = holdings.reduce((sum, h) => sum + h.marketValue, 0);
@@ -160,23 +161,28 @@ export function evaluateStressScenario(
 
   for (const h of holdings) {
     const profile = estimateAssetRiskProfile(h.symbol);
-    const beta = h.beta && h.beta > 0 ? h.beta : profile.defaultBeta;
+    const measured = h.beta != null && Number.isFinite(h.beta);
+    const beta = measured ? h.beta! : profile.defaultBeta;
     const weight = (h.marketValue / totalMarketValue) * 100;
 
-    let baseDrop = profile.isTaiwan
+    const marketDrop = profile.isTaiwan
       ? scenario.marketImpact.twMarket
       : scenario.marketImpact.usMarket;
 
+    let estimatedReturnPct: number;
     if (profile.isBondOrCash) {
-      baseDrop = scenario.marketImpact.bondCash;
+      estimatedReturnPct = scenario.marketImpact.bondCash;
+    } else if (measured) {
+      // 有實測 Beta：大盤跌幅 × 個股對「自己所屬市場」的敏感度
+      estimatedReturnPct = marketDrop * Math.max(0, Math.min(2.5, beta));
     } else if (profile.isTechOrGrowth) {
-      baseDrop = Math.min(baseDrop, scenario.marketImpact.techSector);
+      // 沒有實測值時用當年的類股跌幅，類股數字已含高波動，不再乘 Beta
+      estimatedReturnPct = Math.min(marketDrop, scenario.marketImpact.techSector);
     } else if (profile.isDefensiveOrDividend) {
-      baseDrop = Math.max(baseDrop, scenario.marketImpact.defensiveSector);
+      estimatedReturnPct = Math.max(marketDrop, scenario.marketImpact.defensiveSector);
+    } else {
+      estimatedReturnPct = marketDrop;
     }
-
-    // 依個股 Beta 放大或縮小跌幅
-    let estimatedReturnPct = profile.isBondOrCash ? baseDrop : baseDrop * Math.max(0.4, Math.min(2.0, beta));
     // 跌幅下限防禦 -95%
     estimatedReturnPct = Math.max(-95, Math.min(50, estimatedReturnPct));
 
@@ -199,20 +205,20 @@ export function evaluateStressScenario(
 
   // 評級邏輯：依預估跌幅給予 A ~ D 韌性等級
   let resilienceRating: 'A' | 'B' | 'C' | 'D' = 'B';
-  let resilienceDesc = '投資組合具備常規防禦力';
+  let resilienceDesc = '跌幅接近一般股票投組。';
 
   if (portfolioLossPct > -20) {
     resilienceRating = 'A';
-    resilienceDesc = '極佳抗跌性：防禦性資產與現金配置發揮緩衝效能';
+    resilienceDesc = '跌幅明顯小於大盤。';
   } else if (portfolioLossPct > -35) {
     resilienceRating = 'B';
-    resilienceDesc = '良好韌性：回撤幅度與大盤相當，符合標準指數化配置';
+    resilienceDesc = '跌幅和大盤差不多。';
   } else if (portfolioLossPct > -48) {
     resilienceRating = 'C';
-    resilienceDesc = '中高波動曝險：成長股佔比較高，建議留意流動性風險';
+    resilienceDesc = '跌幅偏大，成長股比重較高。';
   } else {
     resilienceRating = 'D';
-    resilienceDesc = '高風險集中：極端行情下可能承受巨大本金回撤，建議適度分散';
+    resilienceDesc = '跌幅很大，持股過度集中在高波動標的。';
   }
 
   return {

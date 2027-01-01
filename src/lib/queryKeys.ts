@@ -9,7 +9,7 @@ export function holdingsKey(holdings: Holding[]): string {
   if (holdings.length === 0) return '';
   return [...holdings]
     .sort((a, b) => a.symbol.localeCompare(b.symbol))
-    .map((h) => `${h.symbol}:${h.shares}:${h.avgCost}`)
+    .map((h) => `${h.symbol}:${h.shares}:${h.avgCost}:${h.avgFxRate ?? ''}`)
     .join('|');
 }
 

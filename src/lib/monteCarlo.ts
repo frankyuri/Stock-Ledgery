@@ -70,7 +70,7 @@ function createPRNG(seed?: number) {
  */
 function generateStandardNormal(rng: () => number): number {
   let u1 = rng();
-  let u2 = rng();
+  const u2 = rng();
   while (u1 <= 1e-15) u1 = rng(); // 避免 log(0)
   return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
 }
@@ -256,19 +256,19 @@ export function runMonteCarloSimulation(
   if (successRate >= 95) {
     srrRiskLevel = 'LOW';
     recommendationNote =
-      '極佳的安全邊際！30 年測試中具備 95% 以上不破產成功率，在極端黑天鵝事件下資產仍穩如磐石。';
+      '幾乎所有模擬情況下資產都夠用，以目前的提領金額來說很寬裕。';
   } else if (successRate >= 85) {
     srrRiskLevel = 'MODERATE';
     recommendationNote =
-      '穩健配置。多數市場情境下能安度 30 年，建議搭配 Guyton-Klinger 護欄法則在熊市適度彈性調降開銷。';
+      '多數情況下夠用。如果遇到市場大跌時能少花一些，會更安全。';
   } else if (successRate >= 70) {
     srrRiskLevel = 'HIGH';
     recommendationNote =
-      '警戒區間。若退休前幾年遭遇連續大跌（報酬順序風險），有近三成機率提早耗盡本金。建議降低提領率或提高累積期儲蓄率。';
+      '有一到三成的機率提早用完，尤其是剛退休就遇到連續大跌。可以降低提領金額，或多累積幾年。';
   } else {
     srrRiskLevel = 'CRITICAL';
     recommendationNote =
-      '高度破產風險！當前提領開銷相對資本規模過大，超過 30% 機率在 30 年內資金枯竭，強烈建議修正提領計畫。';
+      '有三成以上的機率會用完。目前的開銷對這筆資產來說太高，需要調整。';
   }
 
   return {

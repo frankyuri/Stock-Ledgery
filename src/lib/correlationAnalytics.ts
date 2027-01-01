@@ -52,44 +52,29 @@ export function calculateCorrelationMatrix(
     };
   }
 
-  // 1. 建立各標的以日期為 key 的收盤價索引
-  const priceMapByDate = new Map<string, Map<string, number>>();
+  // 1. 各標的的收盤價，以日期為 key
+  const prices = new Map<string, Map<string, number>>();
   for (const sym of symbols) {
-    const candles = candleMap.get(sym) || [];
-    for (const c of candles) {
-      if (c.close == null || c.close <= 0) continue;
-      if (!priceMapByDate.has(c.time)) {
-        priceMapByDate.set(c.time, new Map());
-      }
-      priceMapByDate.get(c.time)!.set(sym, c.close);
+    const map = new Map<string, number>();
+    for (const c of candleMap.get(sym) ?? []) {
+      if (c.close != null && c.close > 0) map.set(c.time, c.close);
     }
+    prices.set(sym, map);
   }
 
-  const sortedDates = Array.from(priceMapByDate.keys()).sort();
-
-  // 2. 計算各標的每日收益率序列
-  const returnsBySymbol = new Map<string, number[]>();
-  for (const sym of symbols) {
-    returnsBySymbol.set(sym, []);
-  }
-
-  for (let d = 1; d < sortedDates.length; d++) {
-    const prevDatePrices = priceMapByDate.get(sortedDates[d - 1])!;
-    const currDatePrices = priceMapByDate.get(sortedDates[d])!;
-
-    for (const sym of symbols) {
-      const p0 = prevDatePrices.get(sym);
-      const p1 = currDatePrices.get(sym);
-      const retList = returnsBySymbol.get(sym)!;
-
-      if (p0 != null && p1 != null && p0 > 0) {
-        retList.push((p1 - p0) / p0);
-      } else {
-        // 若缺漏該日資料，補 0 保持序列等長
-        retList.push(0);
-      }
+  // 2. 兩兩比較時只取雙方都有開盤的日子。補 0 會讓台美股的相關係數被假日稀釋
+  const pairedReturns = (a: string, b: string): [number[], number[]] => {
+    const pa = prices.get(a)!;
+    const pb = prices.get(b)!;
+    const common = [...pa.keys()].filter((d) => pb.has(d)).sort();
+    const ra: number[] = [];
+    const rb: number[] = [];
+    for (let i = 1; i < common.length; i++) {
+      ra.push(pa.get(common[i])! / pa.get(common[i - 1])! - 1);
+      rb.push(pb.get(common[i])! / pb.get(common[i - 1])! - 1);
     }
-  }
+    return [ra, rb];
+  };
 
   // 3. 計算 Pearson 相關係數
   const n = symbols.length;
@@ -107,8 +92,7 @@ export function calculateCorrelationMatrix(
 
       const symA = symbols[i];
       const symB = symbols[j];
-      const retsA = returnsBySymbol.get(symA) || [];
-      const retsB = returnsBySymbol.get(symB) || [];
+      const [retsA, retsB] = pairedReturns(symA, symB);
 
       const corr = computePearson(retsA, retsB);
       matrix[i][j] = corr;
@@ -325,23 +309,23 @@ export function calculatePortfolioHealthScore(params: HealthParams): PortfolioHe
   );
 
   let grade: PortfolioHealthScore['grade'] = 'B';
-  let gradeTitle = '體質健全';
+  let gradeTitle = '整體穩健';
 
   if (overallScore >= 90) {
     grade = 'S';
-    gradeTitle = '卓越抗震投組';
+    gradeTitle = '分散良好，波動受控';
   } else if (overallScore >= 80) {
     grade = 'A';
-    gradeTitle = '績效防禦兼備';
+    gradeTitle = '整體良好';
   } else if (overallScore >= 70) {
     grade = 'B';
-    gradeTitle = '體質穩健良好';
+    gradeTitle = '整體穩健';
   } else if (overallScore >= 60) {
     grade = 'C';
-    gradeTitle = '配置尚可但具潛在盲點';
+    gradeTitle = '尚可，有幾個弱點';
   } else {
     grade = 'D';
-    gradeTitle = '高度集中與脆弱';
+    gradeTitle = '過度集中，容易大起大落';
   }
 
   // 優勢與警示生成
@@ -351,73 +335,73 @@ export function calculatePortfolioHealthScore(params: HealthParams): PortfolioHe
 
   // 分析 strengths
   if (diversificationScore >= 80) {
-    strengths.push('持股檔數充裕且權重分佈均衡，有效防範非系統性個股崩跌風險。');
+    strengths.push('持股夠分散，單一公司出事的影響有限。');
   }
   if (averageCorrelation < 0.35 && averageCorrelation !== 0) {
     strengths.push(
-      `投組資產平均相關係數僅 ${averageCorrelation}，標的間走勢具備良好互補抗震效果。`,
+      `持股之間的平均相關係數只有 ${averageCorrelation}，不容易一起下跌。`,
     );
   }
   if (sharpeRatio >= 1.0) {
     strengths.push(
-      `夏普比率達 ${sharpeRatio}，在承受單位波動風險下能萃取高水準超額收益。`,
+      `夏普值 ${sharpeRatio}，承受的波動有換到相應的報酬。`,
     );
   }
   if (absDD <= 18) {
     strengths.push(
-      `歷史最大回撤僅 ${absDD}%，下檔風險控制相當沉穩，有利於長期複利持有。`,
+      `這段期間從高點最多只跌 ${absDD}%。`,
     );
   }
   if (strengths.length === 0) {
-    strengths.push('投資組合已建立核心持股骨幹，具備基礎市場追蹤能力。');
+    strengths.push('目前沒有特別突出的項目。');
   }
 
   // 分析 warnings
   if (maxWeight > 25) {
     warnings.push(
-      `最大單一持股佔比達 ${maxWeight}%，超過 25% 風險警戒線，個股暴跌時將重創整體淨值。`,
+      `最大的一檔占 ${maxWeight}%，它大跌時整體資產會明顯受影響。`,
     );
   }
   if (top3Weight > 65) {
     warnings.push(
-      `前三大重倉標的合計權重達 ${top3Weight}%，資產重心過度傾斜。`,
+      `前三大持股合計占 ${top3Weight}%。`,
     );
   }
   if (averageCorrelation >= 0.65) {
     warnings.push(
-      `持股間平均相關係數高達 ${averageCorrelation}，多數標的同向連動，缺乏真正避險對沖防線。`,
+      `持股之間的平均相關係數是 ${averageCorrelation}，大多會同漲同跌。`,
     );
   }
   if (absDD > 30) {
     warnings.push(
-      `歷史波段最大跌幅達 ${absDD}%，震盪幅度劇烈，可能在空頭熊市中考驗持股信心。`,
+      `這段期間曾從高點下跌 ${absDD}%。`,
     );
   }
   if (sharpeRatio < 0.5 && sharpeRatio !== 0) {
     warnings.push(
-      `夏普值偏低 (${sharpeRatio})，承受之波動風險未完全轉化為相稱之淨回報。`,
+      `夏普值只有 ${sharpeRatio}，承受的波動沒有換到相應的報酬。`,
     );
   }
 
   // 分析 recommendations
   if (maxWeight > 25) {
     recommendations.push(
-      '可趁波段反彈或除息時逐步調節最大持股，將資金分流至市值型 ETF 或其他低相關產業。',
+      '新資金先買其他標的，讓最大持股的比重慢慢下降。',
     );
   }
   if (averageCorrelation >= 0.65) {
     recommendations.push(
-      '建議引入跨市場標的（如台股搭配美股、科技股搭配防禦型傳產或債券 ETF）以降低總體相關度。',
+      '加入不同市場或不同類型的資產，例如債券 ETF。',
     );
   }
   if (holdingsCount < 4) {
     recommendations.push(
-      '建議至少持有 5 ~ 8 檔跨產業不同屬性的核心資產，以達成馬科維茨效率前緣分散效果。',
+      '持股檔數偏少，可以用市值型 ETF 一次分散。',
     );
   }
   if (recommendations.length === 0) {
     recommendations.push(
-      '目前投組配置健康，維持定期定額紀律投入，並於每季或每半年執行一次再平衡即可。',
+      '維持現在的做法，每半年檢查一次比重即可。',
     );
   }
 

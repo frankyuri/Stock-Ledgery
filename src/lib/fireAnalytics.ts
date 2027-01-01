@@ -158,37 +158,37 @@ export function calculateCrossoverMilestones(
   const milestonesDef = [
     {
       key: 'utilities',
-      title: '基礎水電與網費',
+      title: '水電與網路',
       description: '電信通訊、水電瓦斯、網路串流基礎開銷',
       ratio: 0.1,
     },
     {
       key: 'groceries',
-      title: '日常伙食與採買',
+      title: '伙食與日用品',
       description: '滿足每日餐飲飲食與生活必需品物資',
       ratio: 0.3,
     },
     {
       key: 'housing',
-      title: '居住與租金車貸',
+      title: '房租或房貸',
       description: '涵蓋主要租金、房貸利息或居家維護',
       ratio: 0.6,
     },
     {
       key: 'lean',
-      title: '極簡生活自由 (Lean)',
+      title: '75% 的開銷',
       description: '完全覆蓋 75% 基本生活維生與必要支出',
       ratio: 0.75,
     },
     {
       key: 'full',
-      title: '完全財務自由 (Full FIRE)',
+      title: '全部開銷',
       description: '被動現金流 100% 覆蓋完整生活總預算',
       ratio: 1.0,
     },
     {
       key: 'fat',
-      title: '奢華富裕自由 (Fat FIRE)',
+      title: '135% 的開銷',
       description: '超額 135% 自由支出，享受旅行娛樂投資',
       ratio: 1.35,
     },
@@ -344,7 +344,7 @@ export function simulateFire(
   let estimatedAgeAtRetirement: number | null = null;
 
   if (monthsToTarget === 0) {
-    formattedCountdown = '🎉 已達成 FIRE 財務自由！';
+    formattedCountdown = '已經達成';
     yearsToTarget = 0;
     estimatedTargetDate = {
       year: now.getFullYear(),
@@ -374,7 +374,7 @@ export function simulateFire(
     };
     estimatedAgeAtRetirement = baseAge + y;
   } else {
-    formattedCountdown = '超過 40 年 (建議提高投入或調整開銷)';
+    formattedCountdown = '超過 40 年';
   }
 
   // 敏感度分析 (加速建議)

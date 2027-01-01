@@ -5,11 +5,18 @@ import {
 } from './mockData';
 import {
   yahooChart,
+  yahooEvents,
+  yahooFxRateOn,
+  yahooFxRates,
+  yahooHistory,
   yahooQuote,
   yahooQuotesLite,
   yahooSearch,
   type ChartBundle,
+  type PriceHistory,
 } from './yahoo';
+import { DEFAULT_FX_RATES, guessCurrency, type FxRates } from '@/lib/fx';
+import { loadTwMarket } from '@/lib/twMarket';
 import type {
   Candle,
   DividendEvent,
@@ -25,6 +32,13 @@ const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
 
 async function fake<T>(value: T, delay = 120): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(value), delay));
+}
+
+/** 台股改用官方中文簡稱；清單載不到就保留原名 */
+async function withTwNames<T extends { symbol: string; name: string }>(items: T[]): Promise<T[]> {
+  if (!items.some((q) => /\.TWO?$/.test(q.symbol))) return items;
+  const market = await loadTwMarket();
+  return items.map((q) => ({ ...q, name: market?.nameOf(q.symbol) ?? q.name }));
 }
 
 export async function fetchCandles(
@@ -49,12 +63,13 @@ export async function fetchChartBundle(
       splits: [] as SplitEvent[],
     };
   }
-  return yahooChart(symbol, resolution);
+  const bundle = await yahooChart(symbol, resolution);
+  return { ...bundle, quote: (await withTwNames([bundle.quote]))[0] };
 }
 
 export async function fetchQuote(symbol: string): Promise<Quote> {
   if (USE_MOCK) return fake(buildMockQuote(symbol));
-  return yahooQuote(symbol);
+  return (await withTwNames([await yahooQuote(symbol)]))[0];
 }
 
 export interface FetchQuotesResult {
@@ -70,7 +85,8 @@ export async function fetchQuotes(
     const quotes = await fake(symbols.map(buildMockQuote));
     return { quotes, failed: [] };
   }
-  return yahooQuotesLite(symbols);
+  const { quotes, failed } = await yahooQuotesLite(symbols);
+  return { quotes: await withTwNames(quotes), failed };
 }
 
 export interface FetchPortfolioResult {
@@ -105,21 +121,59 @@ export async function fetchPortfolio(
       gainLoss,
       gainLossPercent: cost ? round((gainLoss / cost) * 100) : 0,
       currency: q?.currency ?? guessCurrency(h.symbol),
+      avgFxRate: h.avgFxRate,
     };
   });
   return { holdings: enriched, failed, stale: failed.length > 0 };
 }
 
-function guessCurrency(symbol: string): string {
-  if (/\.TW$/i.test(symbol)) return 'TWD';
-  if (/\.HK$/i.test(symbol)) return 'HKD';
-  if (/\.T$/i.test(symbol)) return 'JPY';
-  return 'USD';
+export async function fetchFxRates(currencies: string[]): Promise<FxRates> {
+  if (USE_MOCK) return fake(DEFAULT_FX_RATES);
+  return yahooFxRates(currencies);
+}
+
+export async function fetchFxRateOn(currency: string, date: string): Promise<number | null> {
+  if (currency === 'TWD') return 1;
+  if (USE_MOCK) return fake(DEFAULT_FX_RATES[currency] ?? null);
+  return yahooFxRateOn(currency, date);
+}
+
+export async function fetchHistory(symbol: string, from: string): Promise<PriceHistory> {
+  if (USE_MOCK) {
+    const candles = await fake(buildMockCandles(symbol));
+    return {
+      symbol,
+      currency: guessCurrency(symbol),
+      closes: candles.map((c) => ({ time: c.time, close: c.close })),
+      dividends: [],
+      splits: [],
+    };
+  }
+  return yahooHistory(symbol, from);
+}
+
+export async function fetchEvents(
+  symbol: string,
+  from: string,
+): Promise<{ dividends: DividendEvent[]; splits: SplitEvent[] }> {
+  if (USE_MOCK) return fake({ dividends: [], splits: [] });
+  return yahooEvents(symbol, from);
 }
 
 export async function searchTickers(query: string): Promise<SearchResult[]> {
   if (USE_MOCK) return fake(searchSymbols(query), 80);
-  return yahooSearch(query);
+  const market = await loadTwMarket();
+  const local: SearchResult[] = market?.search(query) ?? [];
+  // 中文與數字代號以官方清單為主；英文可能是美股，讓 Yahoo 的結果排前面
+  const localFirst = /^\d|[^\x00-\x7F]/.test(query.trim());
+  const remote = await yahooSearch(query).catch((err) => {
+    if (local.length > 0) return [];
+    throw err;
+  });
+  const merged = localFirst ? [...local, ...remote] : [...remote, ...local];
+  const seen = new Set<string>();
+  const unique = merged.filter((r) => !seen.has(r.symbol) && seen.add(r.symbol)).slice(0, 10);
+  return withTwNames(unique);
 }
 
 function round(n: number): number {
