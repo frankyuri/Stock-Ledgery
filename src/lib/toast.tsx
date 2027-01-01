@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
 export type ToastTone = 'info' | 'success' | 'error' | 'warning';
@@ -29,14 +29,18 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
-const TONE_STYLE: Record<ToastTone, string> = {
-  info: 'border-brand/30 bg-white/95 dark:bg-zinc-900/95 text-ink dark:text-zinc-100 shadow-glass',
-  success:
-    'border-up/40 bg-emerald-50/95 dark:bg-emerald-950/90 text-emerald-800 dark:text-emerald-200 shadow-glass',
-  error:
-    'border-down/40 bg-rose-50/95 dark:bg-rose-950/90 text-rose-800 dark:text-rose-200 shadow-glass',
-  warning:
-    'border-amber-400/40 bg-amber-50/95 dark:bg-amber-950/90 text-amber-800 dark:text-amber-200 shadow-glass',
+const TONE_MARK: Record<ToastTone, string> = {
+  info: 'bg-brand',
+  success: 'bg-up',
+  error: 'bg-down',
+  warning: 'bg-amber-500',
+};
+
+const TONE_LABEL: Record<ToastTone, string> = {
+  info: '',
+  success: '',
+  error: '錯誤：',
+  warning: '注意：',
 };
 
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -56,7 +60,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (tone: ToastTone, message: string) => {
       const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       setToasts((arr) => [...arr, { id, tone, message }]);
-      const handle = window.setTimeout(() => dismiss(id), 4200);
+      // 錯誤通常比較長，也需要時間處理
+      const handle = window.setTimeout(
+        () => dismiss(id),
+        tone === 'error' || tone === 'warning' ? 8000 : 4200,
+      );
       timers.current.set(id, handle);
     },
     [dismiss],
@@ -91,24 +99,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={cn(
-              'pointer-events-auto flex items-start gap-3 rounded-2xl border px-4 py-3 text-left text-sm shadow-pop backdrop-blur-2xl transition animate-in fade-in slide-in-from-top-2',
-              TONE_STYLE[t.tone],
-            )}
+            className="pointer-events-auto flex items-center gap-3 rounded-2xl border border-slate-200 bg-white py-2.5 pl-4 pr-2 text-sm text-slate-900 shadow-pop dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
           >
-            <span className="mt-0.5 shrink-0">
-              {t.tone === 'success' && <CheckCircle2 className="h-4 w-4 text-emerald-500" />}
-              {t.tone === 'error' && <AlertCircle className="h-4 w-4 text-rose-500" />}
-              {t.tone === 'info' && <Info className="h-4 w-4 text-brand" />}
-              {t.tone === 'warning' && <AlertCircle className="h-4 w-4 text-amber-500" />}
+            <span aria-hidden className={cn('h-6 w-[3px] shrink-0 rounded-full', TONE_MARK[t.tone])} />
+            <span className="min-w-0 flex-1 leading-snug">
+              <span className="sr-only">{TONE_LABEL[t.tone]}</span>
+              {t.message}
             </span>
-            <span className="flex-1 text-xs font-semibold leading-relaxed">{t.message}</span>
             <button
               type="button"
               onClick={() => dismiss(t.id)}
-              className="shrink-0 p-0.5 text-ink-mute dark:text-zinc-400 hover:text-ink dark:hover:text-zinc-100"
+              className="btn-icon h-8 w-8"
+              aria-label="關閉訊息"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
         ))}

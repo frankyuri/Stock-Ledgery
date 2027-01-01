@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react';
 import {
-  ColorType,
   createChart,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
+import { baseChartOptions, chartPalette } from '@/lib/chartTheme';
+import { formatLarge } from '@/lib/format';
 import { useTheme } from '@/lib/theme';
 
 export interface LinePoint {
@@ -29,30 +30,19 @@ export function LineAreaChart({ data, height = 280 }: Props) {
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const c = chartPalette(isDark);
     const chart = createChart(el, {
       height,
       autoSize: true,
-      layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)' },
-        horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)' },
-      },
-      rightPriceScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)' },
-      timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-        timeVisible: false,
-        secondsVisible: false,
-      },
+      ...baseChartOptions(isDark),
     });
 
     const series = chart.addAreaSeries({
-      lineColor: '#0a84ff',
-      topColor: 'rgba(10, 132, 255, 0.35)',
-      bottomColor: 'rgba(10, 132, 255, 0.02)',
+      lineColor: c.primary,
+      topColor: c.primaryFill,
+      bottomColor: c.primaryFade,
       lineWidth: 2,
+      priceFormat: { type: 'custom', formatter: (v: number) => formatLarge(v) },
     });
 
     chartRef.current = chart;
@@ -62,22 +52,7 @@ export function LineAreaChart({ data, height = 280 }: Props) {
       chartRef.current = null;
       seriesRef.current = null;
     };
-  }, [height]);
-
-  useEffect(() => {
-    if (!chartRef.current) return;
-    chartRef.current.applyOptions({
-      layout: {
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)' },
-        horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)' },
-      },
-      rightPriceScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)' },
-      timeScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)' },
-    });
-  }, [isDark]);
+  }, [height, isDark]);
 
   useEffect(() => {
     if (!seriesRef.current) return;
@@ -85,7 +60,7 @@ export function LineAreaChart({ data, height = 280 }: Props) {
       data.map((d) => ({ time: d.time as unknown as UTCTimestamp, value: d.value })),
     );
     chartRef.current?.timeScale().fitContent();
-  }, [data]);
+  }, [data, height, isDark]);
 
-  return <div ref={containerRef} className="h-[280px] w-full" />;
+  return <div ref={containerRef} style={{ height }} className="w-full" />;
 }

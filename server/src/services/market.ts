@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { redis } from '../plugins/redis.js';
 import { config } from '../config/env.js';
+import { currencyOfSymbol } from './currency.js';
 
 export interface Quote {
   symbol: string;
@@ -75,6 +76,9 @@ function round(n: number): number {
 }
 
 function parseYahooMetaToQuote(meta: any): Quote {
+  // 匯率保留 6 位小數：日圓約 0.21，只留 2 位會產生百分之幾的誤差
+  const round = (n: number) =>
+    /=X$/i.test(meta.symbol) ? Math.round(n * 1e6) / 1e6 : Math.round(n * 100) / 100;
   const price = meta.regularMarketPrice ?? meta.previousClose ?? 0;
   const previousClose =
     meta.chartPreviousClose ??
@@ -97,7 +101,7 @@ function parseYahooMetaToQuote(meta: any): Quote {
     fiftyTwoWeekHigh: meta.fiftyTwoWeekHigh ? round(meta.fiftyTwoWeekHigh) : undefined,
     fiftyTwoWeekLow: meta.fiftyTwoWeekLow ? round(meta.fiftyTwoWeekLow) : undefined,
     volume: meta.regularMarketVolume,
-    currency: meta.currency || (/\.TW$/i.test(meta.symbol) ? 'TWD' : 'USD'),
+    currency: meta.currency || currencyOfSymbol(meta.symbol),
     exchangeName: meta.exchangeName || meta.fullExchangeName,
     marketCap: meta.marketCap,
   };
@@ -171,7 +175,7 @@ export async function fetchQuotes(
         const res = await fetchQuote(sym);
         quotes.push(res.quote);
         if (res.stale) hasStale = true;
-      } catch (err) {
+      } catch {
         failed.push(sym);
       }
     })
@@ -272,7 +276,7 @@ export async function fetchChartBundle(
     } catch {}
 
     return bundle;
-  } catch (err) {
+  } catch {
     try {
       const stale = await redis.get(staleKey);
       if (stale) return JSON.parse(stale);
@@ -345,10 +349,10 @@ export async function getExchangeRates(): Promise<Record<string, number>> {
 
     const rates: Record<string, number> = { TWD: 1 };
     for (const q of quotes) {
-      if (q.symbol.startsWith('USD')) rates.USD = round(q.price);
-      if (q.symbol.startsWith('HKD')) rates.HKD = round(q.price);
-      if (q.symbol.startsWith('JPY')) rates.JPY = round(q.price);
-      if (q.symbol.startsWith('EUR')) rates.EUR = round(q.price);
+      if (q.symbol.startsWith('USD')) rates.USD = q.price;
+      if (q.symbol.startsWith('HKD')) rates.HKD = q.price;
+      if (q.symbol.startsWith('JPY')) rates.JPY = q.price;
+      if (q.symbol.startsWith('EUR')) rates.EUR = q.price;
     }
 
     const merged = { ...fallback, ...rates };

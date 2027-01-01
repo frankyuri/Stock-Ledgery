@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ColorType,
   createChart,
   LineStyle,
   type IChartApi,
@@ -8,6 +7,7 @@ import {
   type SeriesMarker,
   type UTCTimestamp,
 } from 'lightweight-charts';
+import { baseChartOptions, chartPalette } from '@/lib/chartTheme';
 import { useTheme } from '@/lib/theme';
 import { useCurrency } from '@/lib/hooks/useCurrency';
 import type { ProjectionPoint } from '@/lib/fireAnalytics';
@@ -34,41 +34,11 @@ export function FireProjectionChart({ data, height = 340 }: Props) {
     const el = containerRef.current;
     if (!el) return;
 
+    const c = chartPalette(isDark);
     const chart = createChart(el, {
       height,
       autoSize: true,
-      layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-        horzLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-      },
-      rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-      timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-        timeVisible: true,
-        secondsVisible: false,
-      },
-      crosshair: {
-        vertLine: {
-          color: isDark ? 'rgba(255, 255, 255, 0.3)' : 'rgba(0, 0, 0, 0.2)',
-          width: 1,
-          style: LineStyle.Dotted,
-        },
-        horzLine: {
-          color: isDark ? 'rgba(255, 255, 255, 0.3)' : 'rgba(0, 0, 0, 0.2)',
-          width: 1,
-          style: LineStyle.Dotted,
-        },
-      },
+      ...baseChartOptions(isDark),
     });
 
     const formatCurrencyShort = (val: number) => {
@@ -80,14 +50,14 @@ export function FireProjectionChart({ data, height = 340 }: Props) {
       }
       if (converted >= 100_000_000) return `${(converted / 100_000_000).toFixed(1)}億`;
       if (converted >= 10_000) return `${(converted / 10_000).toFixed(0)}萬`;
-      return `${converted}`;
+      return converted.toFixed(0);
     };
 
     // 1. 預估累積總資產 (Area)
     const wealthSeries = chart.addAreaSeries({
-      topColor: 'rgba(16, 185, 129, 0.38)',
-      bottomColor: 'rgba(16, 185, 129, 0.02)',
-      lineColor: '#10b981',
+      topColor: c.primaryFill,
+      bottomColor: c.primaryFade,
+      lineColor: c.primary,
       lineWidth: 2,
       priceFormat: {
         type: 'custom',
@@ -97,7 +67,7 @@ export function FireProjectionChart({ data, height = 340 }: Props) {
 
     // 2. 累計投入本金 (Line)
     const contSeries = chart.addLineSeries({
-      color: '#3b82f6',
+      color: c.reference,
       lineWidth: 2,
       lineStyle: LineStyle.Dashed,
       priceFormat: {
@@ -108,7 +78,7 @@ export function FireProjectionChart({ data, height = 340 }: Props) {
 
     // 3. FIRE 目標門檻基準線 (Line)
     const targetSeries = chart.addLineSeries({
-      color: '#f59e0b',
+      color: c.goal,
       lineWidth: 2,
       lineStyle: LineStyle.Solid,
       priceFormat: {
@@ -141,30 +111,7 @@ export function FireProjectionChart({ data, height = 340 }: Props) {
       contSeriesRef.current = null;
       targetSeriesRef.current = null;
     };
-  }, [height]);
-
-  useEffect(() => {
-    if (!chartRef.current) return;
-    chartRef.current.applyOptions({
-      layout: {
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-        horzLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-      },
-      rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-      timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-    });
-  }, [isDark, baseCurrency, convertToBase]);
+  }, [height, isDark, baseCurrency, convertToBase, data]);
 
   useEffect(() => {
     if (
@@ -202,9 +149,9 @@ export function FireProjectionChart({ data, height = 340 }: Props) {
         {
           time: `${firstReached.year}-01-01` as unknown as UTCTimestamp,
           position: 'aboveBar',
-          color: '#f59e0b',
+          color: chartPalette(isDark).goal,
           shape: 'arrowDown',
-          text: `🎯 FIRE 達成 (${firstReached.year})`,
+          text: `${firstReached.year} 達成`,
         },
       ];
       wealthSeriesRef.current.setMarkers(markers);
@@ -212,58 +159,55 @@ export function FireProjectionChart({ data, height = 340 }: Props) {
       wealthSeriesRef.current.setMarkers([]);
     }
 
-    chartRef.current?.timeScale().fitContent();
-  }, [data]);
+    // 兩端各留半個年份標籤的寬度，避免「2027年」被切掉
+    const width = containerRef.current?.clientWidth || 600;
+    const pad = Math.max(0.5, (28 * data.length) / width);
+    chartRef.current
+      ?.timeScale()
+      .setVisibleLogicalRange({ from: -pad, to: data.length - 1 + pad });
+  }, [data, height, isDark, baseCurrency, convertToBase]);
 
   const activeDisplay = hoveredPoint || data[data.length - 1] || null;
 
   return (
     <div className="relative w-full space-y-3">
-      {/* Legend & Hover stats */}
-      <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-medium border-b border-slate-100 dark:border-zinc-800 pb-2.5">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-1.5">
-            <span className="h-2.5 w-4 rounded-sm bg-[#10b981]" />
-            <span className="text-slate-800 dark:text-zinc-200">
-              預估總資產 (複利累積)
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="h-0.5 w-4 border-b-2 border-dashed border-[#3b82f6]" />
-            <span className="text-slate-600 dark:text-zinc-400">
-              累計自備投入本金
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="h-0.5 w-4 bg-[#f59e0b]" />
-            <span className="text-amber-600 dark:text-amber-400">
-              FIRE 目標門檻 (4% SWR)
-            </span>
-          </div>
-        </div>
-
+      <div className="space-y-2 text-xs">
+        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-slate-600 dark:text-zinc-300">
+          <li className="flex items-center gap-1.5">
+            <span className="h-0.5 w-4 bg-[#1a45cc] dark:bg-[#7c9bff]" aria-hidden />
+            預估總資產
+          </li>
+          <li className="flex items-center gap-1.5">
+            <span
+              className="w-4 border-b-2 border-dashed border-[#6b7892] dark:border-[#8b98b4]"
+              aria-hidden
+            />
+            累計投入本金
+          </li>
+          <li className="flex items-center gap-1.5">
+            <span className="h-0.5 w-4 bg-[#e0762f] dark:bg-[#d97a3a]" aria-hidden />
+            目標金額
+          </li>
+        </ul>
         {activeDisplay && (
-          <div className="flex items-center gap-3 bg-slate-50 dark:bg-zinc-800/80 px-3 py-1 rounded-md text-slate-700 dark:text-zinc-300">
-            <span>
-              <strong>{activeDisplay.year} 年</strong>
-              {activeDisplay.age ? ` (${activeDisplay.age} 歲)` : ''}
-            </span>
-            <span className="text-slate-300 dark:text-zinc-600">|</span>
-            <span>
-              總淨值：
-              <strong className="text-emerald-600 dark:text-emerald-400">
-                {formatMoney(activeDisplay.netWorth, 'TWD')}
-              </strong>
-            </span>
-            <span className="text-slate-300 dark:text-zinc-600">|</span>
-            <span>
-              自備本金：{formatMoney(activeDisplay.totalContributed, 'TWD')}
-            </span>
-            <span className="text-slate-300 dark:text-zinc-600">|</span>
-            <span>
-              每年安全提領：{formatMoney(activeDisplay.annualSafeWithdrawal, 'TWD')}
-            </span>
-          </div>
+          <dl className="num flex flex-wrap gap-x-4 gap-y-1 text-slate-500 dark:text-zinc-400 [&_dd]:font-semibold [&_dd]:text-slate-900 dark:[&_dd]:text-zinc-100 [&_div]:flex [&_div]:gap-1.5 [&_div]:whitespace-nowrap">
+            <div>
+              <dt>{activeDisplay.year} 年</dt>
+              {activeDisplay.age ? <dd>{activeDisplay.age} 歲</dd> : null}
+            </div>
+            <div>
+              <dt>總資產</dt>
+              <dd>{formatMoney(activeDisplay.netWorth, 'TWD')}</dd>
+            </div>
+            <div>
+              <dt>本金</dt>
+              <dd>{formatMoney(activeDisplay.totalContributed, 'TWD')}</dd>
+            </div>
+            <div>
+              <dt>每年可提領</dt>
+              <dd>{formatMoney(activeDisplay.annualSafeWithdrawal, 'TWD')}</dd>
+            </div>
+          </dl>
         )}
       </div>
 

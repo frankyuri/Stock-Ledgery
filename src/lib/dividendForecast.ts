@@ -1,5 +1,6 @@
-import type { DividendEvent, Holding, Quote, Transaction } from '@/types/stock';
+import type { DividendEvent, Holding, Quote, SplitEvent, Transaction } from '@/types/stock';
 import { computeDividendStats, type DividendStats } from './dividends';
+import { convert, guessCurrency, type FxRates } from './fx';
 
 export interface HoldingDividendAnalysis {
   symbol: string;
@@ -31,7 +32,9 @@ export interface MonthlyForecastItem {
   }[];
 }
 
+/** 合計與月份預測都已換算成 currency；items 內的金額維持各檔原幣 */
 export interface PortfolioDividendOverview {
+  currency: string;
   totalAnnualIncome: number;
   avgMonthlyIncome: number;
   totalMarketValue: number;
@@ -58,42 +61,41 @@ const MONTH_LABELS = [
   '12月',
 ];
 
+const PAYOUTS_PER_YEAR = { MONTHLY: 12, QUARTERLY: 4, SEMI_ANNUAL: 2, ANNUAL: 1 } as const;
+
 /**
- * 依歷史除息日推估配息頻率與配息月份
+ * 依除息間隔推估配息頻率與月份。
+ * 看間隔而不是數月份：同一檔季配股今年 3 月、明年 4 月除息，兩年會出現 6–9 個月份。
  */
 export function detectPayoutPattern(dividends: DividendEvent[]): {
   frequency: 'MONTHLY' | 'QUARTERLY' | 'SEMI_ANNUAL' | 'ANNUAL' | 'UNKNOWN';
   months: number[];
 } {
-  if (dividends.length === 0) {
-    return { frequency: 'UNKNOWN', months: [] };
+  const dates = [...new Set(dividends.map((d) => d.date))].sort();
+  if (dates.length === 0) return { frequency: 'UNKNOWN', months: [] };
+
+  // 只看最近一年多，配息政策改變（年配改季配）後才會反映現況
+  const recent = dates.slice(-13);
+  const latest = Date.parse(recent[recent.length - 1]);
+  const window = recent.filter((d) => latest - Date.parse(d) <= 400 * 86_400_000);
+  const sample = window.length >= 2 ? window : recent.slice(-3);
+
+  let frequency: 'MONTHLY' | 'QUARTERLY' | 'SEMI_ANNUAL' | 'ANNUAL' = 'ANNUAL';
+  if (sample.length >= 2) {
+    const gaps = sample
+      .slice(1)
+      .map((d, i) => (Date.parse(d) - Date.parse(sample[i])) / 86_400_000)
+      .sort((a, b) => a - b);
+    const median = gaps[Math.floor(gaps.length / 2)];
+    if (median <= 45) frequency = 'MONTHLY';
+    else if (median <= 135) frequency = 'QUARTERLY';
+    else if (median <= 270) frequency = 'SEMI_ANNUAL';
   }
 
-  // 抓出過去 24 個月內的除息紀錄，若少於 2 筆則採全部紀錄中的最新幾筆
-  const now = new Date();
-  const cutoff = new Date();
-  cutoff.setMonth(now.getMonth() - 24);
-  const cutoffStr = cutoff.toISOString().slice(0, 10);
-
-  const recent = dividends.filter((d) => d.date >= cutoffStr);
-  const targetList = recent.length >= 2 ? recent : dividends.slice(-6);
-
-  const monthSet = new Set<number>();
-  for (const d of targetList) {
-    const m = parseInt(d.date.slice(5, 7), 10);
-    if (!isNaN(m) && m >= 1 && m <= 12) {
-      monthSet.add(m);
-    }
-  }
-
-  const months = Array.from(monthSet).sort((a, b) => a - b);
-  const count = months.length;
-
-  if (count >= 10) return { frequency: 'MONTHLY', months };
-  if (count >= 3 && count <= 5) return { frequency: 'QUARTERLY', months };
-  if (count === 2) return { frequency: 'SEMI_ANNUAL', months };
-  if (count === 1) return { frequency: 'ANNUAL', months };
-  return { frequency: 'UNKNOWN', months };
+  const months = new Set(
+    sample.slice(-PAYOUTS_PER_YEAR[frequency]).map((d) => Number(d.slice(5, 7))),
+  );
+  return { frequency, months: [...months].sort((a, b) => a - b) };
 }
 
 /**
@@ -104,6 +106,9 @@ export function calculatePortfolioDividends(
   transactions: Transaction[],
   quotesMap: Map<string, Quote>,
   dividendsMap: Map<string, DividendEvent[]>,
+  base: string,
+  rates: FxRates,
+  splitsMap: Map<string, SplitEvent[]> = new Map(),
 ): PortfolioDividendOverview {
   let totalAnnualIncome = 0;
   let totalMarketValue = 0;
@@ -129,7 +134,10 @@ export function calculatePortfolioDividends(
     const symbol = h.symbol;
     const q = quotesMap.get(symbol);
     const divs = dividendsMap.get(symbol) ?? [];
-    const stats = computeDividendStats(symbol, transactions, divs);
+    const stats = computeDividendStats(symbol, transactions, divs, splitsMap.get(symbol));
+    const currency = q?.currency ?? guessCurrency(symbol);
+    // 沒有匯率的幣別仍列在明細，但不混進合計
+    const rate = convert(1, currency, base, rates) ?? 0;
 
     const price = q?.price ?? h.avgCost;
     const shares = h.shares;
@@ -143,22 +151,23 @@ export function calculatePortfolioDividends(
     const currentYield = price > 0 ? round((trailing12m / price) * 100) : 0;
     const yieldOnCost = avgCost > 0 ? round((trailing12m / avgCost) * 100) : 0;
 
-    totalAnnualIncome += estimatedAnnual;
-    totalMarketValue += marketValue;
-    totalCost += cost;
-    totalHistoricalDividends += stats.totalIncome;
+    const annualInBase = estimatedAnnual * rate;
+    totalAnnualIncome += annualInBase;
+    totalMarketValue += marketValue * rate;
+    totalCost += cost * rate;
+    totalHistoricalDividends += stats.totalIncome * rate;
 
     const pattern = detectPayoutPattern(divs);
 
     // 分攤至月份預測
-    if (estimatedAnnual > 0) {
+    if (annualInBase > 0) {
       let activeMonths = pattern.months;
       if (activeMonths.length === 0) {
         // 若歷史無完整月份資訊，預設採季配息（3, 6, 9, 12月）
         activeMonths = [3, 6, 9, 12];
       }
 
-      const payoutPerEvent = estimatedAnnual / activeMonths.length;
+      const payoutPerEvent = annualInBase / activeMonths.length;
       const amountPerShare = trailing12m / activeMonths.length;
 
       for (const m of activeMonths) {
@@ -179,7 +188,7 @@ export function calculatePortfolioDividends(
     items.push({
       symbol,
       name: q?.name ?? symbol,
-      currency: q?.currency ?? (symbol.endsWith('.TW') ? 'TWD' : 'USD'),
+      currency,
       shares,
       avgCost,
       currentPrice: price,
@@ -209,6 +218,7 @@ export function calculatePortfolioDividends(
     totalCost > 0 ? round((totalAnnualIncome / totalCost) * 100) : 0;
 
   return {
+    currency: base,
     totalAnnualIncome: round(totalAnnualIncome),
     avgMonthlyIncome: round(totalAnnualIncome / 12),
     totalMarketValue: round(totalMarketValue),

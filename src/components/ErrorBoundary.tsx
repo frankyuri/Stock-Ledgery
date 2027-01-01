@@ -39,58 +39,57 @@ export class ErrorBoundary extends Component<Props, State> {
 
     if (isChunkError) {
       return (
-        <div className="flex min-h-[60vh] items-center justify-center px-4">
-          <div className="card w-full max-w-md p-8 text-center shadow-lg">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-brand/10 text-brand mb-4">
-              <svg className="h-6 w-6 animate-spin" fill="none" viewBox="0 0 24 24">
-                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
-              </svg>
-            </div>
-            <p className="text-xs font-bold text-brand uppercase tracking-wider">系統版本更新</p>
-            <h2 className="mt-2 text-xl font-bold text-ink dark:text-zinc-100">偵測到最新版本發布</h2>
-            <p className="mt-2 text-sm text-ink-mute dark:text-zinc-400 leading-relaxed">
-              Stocktify 已發布最新版本功能，只需重新載入頁面即可獲取最新的元件與數據！
-            </p>
-            <div className="mt-6 flex justify-center">
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="btn btn-primary px-6 py-2.5 text-sm font-semibold shadow-md"
-              >
-                立即更新載入 (重新整理)
-              </button>
-            </div>
-          </div>
-        </div>
+        <Shell title="Stocktify 有新版本" hint="你開著的是舊版，重新整理就會換成新的，帳本不受影響。">
+          <button type="button" onClick={() => window.location.reload()} className="btn btn-primary">
+            重新整理
+          </button>
+        </Shell>
       );
     }
 
     return (
-      <div className="flex min-h-[60vh] items-center justify-center px-4">
-        <div className="card w-full max-w-md p-8 text-center">
-          <p className="label-caps text-down">發生未預期錯誤</p>
-          <h2 className="mt-3 text-xl font-semibold text-ink dark:text-zinc-100">畫面暫時無法顯示</h2>
-          <p className="mt-3 text-sm text-ink-mute dark:text-zinc-400">
-            可以點下方按鈕重試；若持續發生請重新整理瀏覽器。
-          </p>
-          <pre className="mt-4 max-h-32 overflow-auto rounded-lg bg-black/[0.04] p-3 text-left font-mono text-xs text-ink-soft dark:bg-white/5 dark:text-zinc-300">
-            {error.message}
-          </pre>
-          <div className="mt-5 flex justify-center gap-2">
-            <button type="button" onClick={this.reset} className="btn">
-              重試
-            </button>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="btn btn-primary"
-            >
-              重新整理
-            </button>
-          </div>
-        </div>
-      </div>
+      <Shell
+        title="這個畫面出了錯"
+        hint="帳本沒有受影響。先按重試，還是不行就重新整理。"
+        detail={error.message}
+      >
+        <button type="button" onClick={this.reset} className="btn">
+          重試
+        </button>
+        <button type="button" onClick={() => window.location.reload()} className="btn btn-primary">
+          重新整理
+        </button>
+      </Shell>
     );
   }
+}
+
+function Shell({
+  title,
+  hint,
+  detail,
+  children,
+}: {
+  title: string;
+  hint: string;
+  detail?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center px-4" role="alert">
+      <div className="w-full max-w-md text-center">
+        <h2 className="page-title">{title}</h2>
+        <p className="page-hint">{hint}</p>
+        <div className="mt-6 flex justify-center gap-2">{children}</div>
+        {detail && (
+          <details className="mt-6 text-left text-xs text-slate-500 dark:text-zinc-400">
+            <summary className="cursor-pointer">錯誤內容</summary>
+            <pre className="mt-2 max-h-32 overflow-auto rounded-xl bg-slate-900/[0.05] p-3 dark:bg-white/[0.06]">
+              {detail}
+            </pre>
+          </details>
+        )}
+      </div>
+    </div>
+  );
 }

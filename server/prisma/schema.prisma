@@ -39,6 +39,7 @@ model RefreshToken {
   tokenHash  String    @unique @map("token_hash")
   expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
   revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6)
+  rotatedAt  DateTime? @map("rotated_at") @db.Timestamptz(6) // 因換發新權杖而作廢的時間（登出或強制撤銷時為 null）
   userAgent  String?   @map("user_agent")
   ip         String?   @db.VarChar(45)
   createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -59,6 +60,8 @@ model Transaction {
   price            Decimal         @db.Decimal(20, 8)
   fee              Decimal         @default(0) @db.Decimal(20, 8)
   tax              Decimal         @default(0) @db.Decimal(20, 8)
+  fxRate           Decimal?        @map("fx_rate") @db.Decimal(20, 8) // 交易日 1 單位交易幣別 = ? TWD
+  account          String?         @db.VarChar(40) // 券商帳戶名稱
   tradedAt         String          @map("traded_at") @db.VarChar(10)
   note             String?         @db.Text
   realizedGainLoss Decimal?        @map("realized_gain_loss") @db.Decimal(20, 4)
@@ -74,9 +77,13 @@ model Transaction {
   @@map("transactions")
 }
 
+// shares / price 的意義依類型而異，詳見 src/services/accounting.ts
 enum TransactionType {
   BUY
   SELL
+  DIVIDEND
+  STOCK_DIVIDEND
+  SPLIT
 }
 
 // 4. 資產淨值快照表

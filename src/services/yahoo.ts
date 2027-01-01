@@ -37,6 +37,8 @@ interface YahooChartResult {
     shortName?: string;
     exchangeName?: string;
     fullExchangeName?: string;
+    /** 交易所時區與 UTC 的差距（秒） */
+    gmtoffset?: number;
     marketCap?: number;
   };
   timestamp?: number[];
@@ -124,6 +126,7 @@ async function fetchChartResult(
 
 function parseCandlesFromResult(result: YahooChartResult): Candle[] {
   const { timestamp = [], indicators } = result;
+  const offset = result.meta.gmtoffset ?? 0;
   const q = indicators.quote[0];
   const candles: Candle[] = [];
   for (let i = 0; i < timestamp.length; i += 1) {
@@ -133,31 +136,34 @@ function parseCandlesFromResult(result: YahooChartResult): Candle[] {
     const c = q.close[i];
     if (o == null || h == null || l == null || c == null) continue;
     candles.push({
-      time: unixToISODate(timestamp[i]),
-      open: r2(o),
-      high: r2(h),
-      low: r2(l),
-      close: r2(c),
+      time: unixToISODate(timestamp[i], offset),
+      open: rPrice(o),
+      high: rPrice(h),
+      low: rPrice(l),
+      close: rPrice(c),
       volume: q.volume[i] ?? 0,
     });
   }
   return candles;
 }
 
-function parseEvents(events: YahooEvents | undefined): {
+function parseEvents(
+  events: YahooEvents | undefined,
+  offset = 0,
+): {
   dividends: DividendEvent[];
   splits: SplitEvent[];
 } {
   const dividends: DividendEvent[] = events?.dividends
     ? Object.values(events.dividends).map((d) => ({
-        date: unixToISODate(d.date),
+        date: unixToISODate(d.date, offset),
         amount: r4(d.amount),
       }))
     : [];
 
   const splits: SplitEvent[] = events?.splits
     ? Object.values(events.splits).map((s) => ({
-        date: unixToISODate(s.date),
+        date: unixToISODate(s.date, offset),
         numerator: s.numerator,
         denominator: s.denominator,
         ratio: s.denominator > 0 ? s.numerator / s.denominator : 1,
@@ -180,7 +186,7 @@ export async function yahooChart(
   });
   const candles = parseCandlesFromResult(result);
   const quote = buildQuoteFromMeta(result.meta, candles);
-  const { dividends, splits } = parseEvents(result.events);
+  const { dividends, splits } = parseEvents(result.events, result.meta.gmtoffset);
   return { candles, quote, dividends, splits };
 }
 
@@ -227,6 +233,96 @@ export async function yahooQuotesLite(
   }
 
   return { quotes, failed };
+}
+
+/** 市場匯率：1 單位外幣 = 多少 TWD。抓不到的幣別不放進結果 */
+export async function yahooFxRates(currencies: string[]): Promise<Record<string, number>> {
+  const settled = await Promise.allSettled(
+    currencies.map(async (c) => {
+      const result = await fetchChartResult(`${c}TWD=X`, { interval: '1d', range: '5d' });
+      const price = result.meta.regularMarketPrice;
+      if (price == null || !(price > 0)) throw new Error(`沒有 ${c} 的匯率`);
+      return [c, Math.round(price * 1e6) / 1e6] as const;
+    }),
+  );
+  return Object.fromEntries(
+    settled.flatMap((s) => (s.status === 'fulfilled' ? [s.value] : [])),
+  );
+}
+
+const fxHistoryCache = new Map<string, Promise<number | null>>();
+
+/** 指定日期（遇假日取前一個交易日）的匯率：1 單位外幣 = 多少 TWD */
+export function yahooFxRateOn(currency: string, date: string): Promise<number | null> {
+  const key = `${currency}|${date}`;
+  const cached = fxHistoryCache.get(key);
+  if (cached) return cached;
+  const request = (async () => {
+    const end = isoToUnix(date) + 2 * 86_400;
+    const result = await fetchChartResult(`${currency}TWD=X`, {
+      interval: '1d',
+      period1: String(end - 12 * 86_400),
+      period2: String(end),
+    });
+    const offset = result.meta.gmtoffset ?? 0;
+    const closes = result.indicators.quote[0].close ?? [];
+    let rate: number | null = null;
+    (result.timestamp ?? []).forEach((t, i) => {
+      if (unixToISODate(t, offset) <= date && closes[i] != null) rate = closes[i];
+    });
+    return rate == null ? null : Math.round(rate * 1e4) / 1e4;
+  })();
+  request.catch(() => fxHistoryCache.delete(key));
+  fxHistoryCache.set(key, request);
+  return request;
+}
+
+export interface PriceHistory {
+  symbol: string;
+  currency: string;
+  /** 已還原分割的收盤價，由舊到新 */
+  closes: Array<{ time: string; close: number }>;
+  dividends: DividendEvent[];
+  splits: SplitEvent[];
+}
+
+/** 從指定日期到今天的每日收盤價與除權息事件，計算長期報酬用 */
+export async function yahooHistory(symbol: string, from: string): Promise<PriceHistory> {
+  const result = await fetchChartResult(symbol, {
+    interval: '1d',
+    period1: String(isoToUnix(from) - 7 * 86_400),
+    period2: String(Math.floor(Date.now() / 1000)),
+    events: 'div,split',
+  });
+  const offset = result.meta.gmtoffset ?? 0;
+  const closes = result.indicators.quote[0].close ?? [];
+  return {
+    symbol,
+    currency: result.meta.currency ?? 'USD',
+    closes: (result.timestamp ?? []).flatMap((t, i) => {
+      const close = closes[i];
+      return close == null ? [] : [{ time: unixToISODate(t, offset), close }];
+    }),
+    ...parseEvents(result.events, offset),
+  };
+}
+
+/** 只要除權息與分割事件時用季線，資料量約為日線的 3% */
+export async function yahooEvents(
+  symbol: string,
+  from: string,
+): Promise<{ dividends: DividendEvent[]; splits: SplitEvent[] }> {
+  const result = await fetchChartResult(symbol, {
+    interval: '3mo',
+    period1: String(isoToUnix(from)),
+    period2: String(Math.floor(Date.now() / 1000)),
+    events: 'div,split',
+  });
+  const { dividends, splits } = parseEvents(result.events, result.meta.gmtoffset);
+  return {
+    dividends: dividends.filter((d) => d.date >= from),
+    splits: splits.filter((s) => s.date >= from),
+  };
 }
 
 export async function yahooSearch(query: string): Promise<SearchResult[]> {
@@ -292,8 +388,18 @@ function buildQuoteFromMeta(
   };
 }
 
-function unixToISODate(unix: number): string {
-  return new Date(unix * 1000).toISOString().slice(0, 10);
+/** 以交易所當地日期為準：倫敦夏令時間的日線時間戳是前一天 23:00 UTC */
+function unixToISODate(unix: number, offsetSeconds = 0): string {
+  return new Date((unix + offsetSeconds) * 1000).toISOString().slice(0, 10);
+}
+
+function isoToUnix(date: string): number {
+  return Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000);
+}
+
+/** 低價股與匯率保留 4 位，其餘 2 位 */
+function rPrice(n: number): number {
+  return Math.abs(n) < 10 ? r4(n) : r2(n);
 }
 
 function r2(n: number): number {

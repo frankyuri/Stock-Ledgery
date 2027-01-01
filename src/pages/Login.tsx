@@ -1,35 +1,56 @@
-import { useState, type FormEvent } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { AuthField, AuthNotice, AuthShell } from '@/components/auth/AuthShell';
+import { API_BASE_URL } from '@/services/api';
 import { useAuthStore } from '@/store/useAuthStore';
-import { AuthShell } from '@/components/auth/AuthShell';
-import { ShieldCheck } from 'lucide-react';
+
+const LINE_ERRORS: Record<string, string> = {
+  not_configured: '伺服器還沒有設定 LINE 登入，請改用 Email。',
+  auth_denied: '你取消了 LINE 授權，沒有登入。',
+  state_expired: 'LINE 授權逾時，請再按一次「用 LINE 登入」。',
+  token_exchange_failed: 'LINE 沒有回應，請稍後再試，或改用 Email。',
+};
 
 export function Login() {
   const login = useAuthStore((s) => s.login);
+  const completeLineLogin = useAuthStore((s) => s.completeLineLogin);
   const navigate = useNavigate();
   const location = useLocation();
-  const redirectTo = (location.state as { from?: string })?.from ?? '/';
+  const [params] = useSearchParams();
+  const redirectTo = (location.state as { from?: string } | null)?.from ?? '/';
+
+  const lineReturned = params.get('line') === 'success';
+  const linkLine = params.get('line') === 'link';
+  const lineError = params.get('line_error');
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(
+    lineError ? (LINE_ERRORS[lineError] ?? '用 LINE 登入沒有成功，請再試一次。') : null,
+  );
+  const [submitting, setSubmitting] = useState(lineReturned);
+
+  const started = useRef(false);
+  useEffect(() => {
+    if (!lineReturned || started.current) return;
+    started.current = true;
+    completeLineLogin()
+      .then(() => navigate('/', { replace: true }))
+      .catch(() => {
+        setError('LINE 已授權，但登入狀態沒有建立，請再試一次或改用 Email。');
+        setSubmitting(false);
+      });
+  }, [lineReturned, completeLineLogin, navigate]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-      return setError('請輸入合法 Email');
-    }
-    if (password.length < 6) return setError('密碼至少 6 位');
-
     setSubmitting(true);
     try {
-      await login(email, password);
+      await login(email.trim(), password, linkLine ? { linkLine: true } : undefined);
       navigate(redirectTo, { replace: true });
-    } catch (err: any) {
-      setError(err.message || '登入失敗，請確認帳號密碼');
-    } finally {
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '登入失敗，請再試一次');
       setSubmitting(false);
     }
   }
@@ -37,79 +58,46 @@ export function Login() {
   return (
     <AuthShell
       title="登入"
-      subtitle="輸入你的 Email 與密碼，進入個人持股儀表板"
+      subtitle="登入後，帳本會存到雲端，換裝置也看得到。"
+      footer={
+        <p>
+          還沒有帳號？
+          <Link
+            to={linkLine ? '/register?line=new' : '/register'}
+            className="font-semibold text-brand hover:underline"
+          >
+            註冊
+          </Link>
+        </p>
+      }
     >
       <form onSubmit={onSubmit} className="space-y-4">
-        <div>
-          <label className="block text-xs font-medium uppercase tracking-[0.14em] text-ink-mute dark:text-zinc-400">
-            Email
-          </label>
-          <input
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            type="email"
-            autoComplete="email"
-            placeholder="you@example.com"
-            className="input mt-1.5"
-            required
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-medium uppercase tracking-[0.14em] text-ink-mute dark:text-zinc-400">
-            密碼
-          </label>
-          <input
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            type="password"
-            autoComplete="current-password"
-            placeholder="至少 6 位"
-            className="input mt-1.5"
-            required
-          />
-        </div>
-        {error && <p className="text-sm text-down">{error}</p>}
-        <button
-          type="submit"
-          disabled={submitting}
-          className="btn btn-primary w-full py-2.5 disabled:opacity-60"
-        >
+        {linkLine && <AuthNotice tone="info">登入後會把剛才授權的 LINE 綁到這個帳號。</AuthNotice>}
+        <AuthField
+          label="Email"
+          type="email"
+          autoComplete="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+        />
+        <AuthField
+          label="密碼"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        {error && <AuthNotice tone="error">{error}</AuthNotice>}
+        <button type="submit" disabled={submitting} className="btn btn-primary w-full py-2.5">
           {submitting ? '登入中…' : '登入'}
         </button>
       </form>
-
-      <div className="my-5 flex items-center gap-3 text-xs text-ink-faint dark:text-zinc-400">
-        <div className="h-px flex-1 bg-black/10 dark:bg-white/10" />
-        <span>或</span>
-        <div className="h-px flex-1 bg-black/10 dark:bg-white/10" />
-      </div>
-
-      <a
-        href="/api/v1/line/oauth/start"
-        className="btn w-full justify-center py-2.5 hover:bg-[#06C755]/10 border border-[#06C755]/30 text-[#06C755] font-semibold"
-      >
-        <span className="inline-block h-4 w-4 rounded-full bg-[#06C755]" />
-        使用 LINE 帳號登入 / 綁定
-      </a>
-
-      <div className="mt-5 pt-4 border-t border-black/5 dark:border-white/5 text-center">
-        <Link
-          to="/"
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-brand dark:text-zinc-400 dark:hover:text-white transition"
-        >
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-          <span>免登入／免註冊，直接使用本地離線記帳 →</span>
-        </Link>
-      </div>
-      <p className="mt-6 text-center text-sm text-ink-mute dark:text-zinc-400">
-        還沒有帳號？
-        <Link
-          to="/register"
-          className="ml-1.5 font-medium text-brand hover:underline"
-        >
-          免費註冊
-        </Link>
-      </p>
+      {!linkLine && (
+        // 授權流程由後端導頁，不能用前端路由
+        <a href={`${API_BASE_URL}/line/oauth/login`} className="btn mt-3 w-full py-2.5">
+          <span aria-hidden className="h-2.5 w-2.5 rounded-full bg-[#06C755]" />用 LINE 登入
+        </a>
+      )}
     </AuthShell>
   );
 }

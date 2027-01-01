@@ -4,6 +4,9 @@ import { fetchChartBundle } from '@/services/stocks';
 import type { ChartBundle } from '@/services/yahoo';
 import { symbolsKey } from '@/lib/queryKeys';
 
+/** 固定參考，避免載入中每次渲染都產生新物件而重算 */
+const EMPTY_BUNDLES: Record<string, ChartBundle> = {};
+
 export interface UsePortfolioBundlesOptions {
   enabled?: boolean;
   staleTime?: number;
@@ -57,7 +60,7 @@ export function usePortfolioBundles(
 
   return {
     ...query,
-    bundles: query.data ?? {},
+    bundles: query.data ?? EMPTY_BUNDLES,
     sortedSymbols,
   };
 }

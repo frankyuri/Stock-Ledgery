@@ -1,7 +1,10 @@
 # Multi-stage Dockerfile for Stocktify Backend Server
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
+
+# Prisma 需要 openssl 才能在 Alpine 上選到正確的引擎
+RUN apk add --no-cache openssl
 
 # Copy dependency manifests
 COPY package*.json ./
@@ -21,9 +24,11 @@ COPY src ./src
 RUN npm run build
 
 # --- Production Image ---
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 
 WORKDIR /app
+
+RUN apk add --no-cache openssl
 
 ENV NODE_ENV=production
 ENV PORT=8080

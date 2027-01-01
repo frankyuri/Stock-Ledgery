@@ -11,12 +11,40 @@ import {
   DEFAULT_REBALANCE_SETTINGS,
   type RebalanceSettings,
 } from '@/lib/rebalanceAnalytics';
+import { DEFAULT_FX_RATES, type FxRates } from '@/lib/fx';
+import {
+  findNewOversold,
+  recalculateAllRealizedGains,
+  reconcileHoldings,
+  sortNewestFirst,
+  validateTransaction,
+  type OversoldEntry,
+} from '@/lib/ledger';
 import { apiClient } from '@/services/api';
 import { useAuthStore } from './useAuthStore';
+import {
+  BATCH_LIMIT,
+  backfillCreatedAt,
+  combineSnapshots,
+  findMissingInCloud,
+  fromCloudAsset,
+  isDemoId,
+  isServerUuid,
+  mergeAssets,
+  mergeTransactions,
+  needsUpload,
+  sameContent,
+  sanitizeTransactions,
+  toCloudTransaction,
+} from './cloudSync';
+import { DEMO_PORTFOLIO_SNAPSHOT } from './demoData';
+
+export { computeRealizedForSell, recalculateAllRealizedGains, reconcileHoldings } from '@/lib/ledger';
+export { DEMO_PORTFOLIO_SNAPSHOT };
 
 const DEFAULT_WATCHLIST = ['AAPL', 'MSFT', 'NVDA', 'TSLA', '2330.TW'];
 
-interface LinePrefs {
+export interface LinePrefs {
   priceAlert: boolean;
   dailySummary: boolean;
   tradeConfirm: boolean;
@@ -39,6 +67,15 @@ type PersistedStockState = Pick<
   | 'isDemo'
   | 'baseCurrency'
   | 'fxRate'
+  | 'fxRates'
+  | 'fxMode'
+  | 'autoSnapshot'
+  | 'fxUpdatedAt'
+  | 'ledgerOwner'
+  | 'pendingDeletes'
+  | 'pendingAssetDeletes'
+  | 'replaceCloudOnSync'
+  | 'unmergedLocal'
 >;
 
 export type AddTransactionResult =
@@ -57,13 +94,36 @@ interface StockState {
   fireSettings: FireSettings;
   rebalanceSettings: RebalanceSettings;
   baseCurrency: 'TWD' | 'USD';
+  /** USD/TWD，等同 fxRates.USD，保留給只需要美元匯率的畫面 */
   fxRate: number;
+  /** 1 單位外幣 = 多少 TWD */
+  fxRates: FxRates;
+  /** auto：每日抓市場匯率；manual：使用者自訂美元匯率 */
+  fxMode: 'auto' | 'manual';
+  /** 每天第一次開啟時自動補一筆淨值快照 */
+  autoSnapshot: boolean;
+  fxUpdatedAt: string | null;
+  /** 這份帳本屬於哪個帳號；null = 未登入時建立 */
+  ledgerOwner: string | null;
+  /** 已在本機刪除、還沒通知雲端的資料列 id */
+  pendingDeletes: string[];
+  pendingAssetDeletes: string[];
+  /** 匯入備份後，下次同步要先用本機內容取代雲端 */
+  replaceCloudOnSync: boolean;
+  /** 登入前記在本機、雲端沒有的交易，等使用者決定是否併入 */
+  unmergedLocal: Transaction[];
+  lastSyncError: string | null;
   isSyncing?: boolean;
   isDemo?: boolean;
   setSelectedSymbol: (symbol: string) => void;
   setResolution: (resolution: Resolution) => void;
   setBaseCurrency: (currency: 'TWD' | 'USD') => void;
+  /** 手動指定美元匯率，會停止自動更新 */
   setFxRate: (rate: number) => void;
+  setFxMode: (mode: 'auto' | 'manual') => void;
+  setAutoSnapshot: (enabled: boolean) => void;
+  /** 自動抓到的市場匯率；manual 模式不覆蓋美元 */
+  applyMarketRates: (rates: FxRates) => void;
   addToWatchlist: (symbol: string) => Promise<void>;
   removeFromWatchlist: (symbol: string) => Promise<void>;
   setFireSettings: (patch: Partial<FireSettings>) => void;
@@ -79,17 +139,30 @@ interface StockState {
     id: string,
     patch: Partial<Omit<Transaction, 'id'>>,
   ) => Promise<AddTransactionResult>;
-  removeTransaction: (id: string) => Promise<void>;
+  removeTransaction: (id: string) => Promise<AddTransactionResult>;
+  /** 同一天同幣別只保留一筆，重複時覆寫 */
   addAssetSnapshot: (a: Omit<AssetSnapshot, 'id'>) => Promise<void>;
   removeAssetSnapshot: (id: string) => Promise<void>;
   setLinePrefs: (patch: Partial<LinePrefs>) => void;
   /** 完整匯入備份，覆寫所有資料 */
-  importBackup: (snapshot: BackupSnapshot) => void;
-  /** 從雲端 PostgreSQL 拉取最新資料 */
+  importBackup: (snapshot: BackupSnapshot) => { imported: number; skipped: number };
+  /** 先送出本機未上傳的異動，再拉取雲端並合併 */
   syncFromCloud: () => Promise<boolean>;
-  /** 一鍵載入示範數據 (Demo Portfolio) */
-  loadDemoData: () => void;
-  /** 一鍵清空所有帳本資料 (重置) */
+  /** 把被雲端拒收的異動重新送一次 */
+  retryFailed: () => Promise<boolean>;
+  /** 用這台裝置的帳本取代雲端 */
+  replaceCloud: () => Promise<boolean>;
+  /** 捨棄這台裝置的內容，改用雲端的帳本；下載失敗時本機不變 */
+  reloadFromCloud: () => Promise<boolean>;
+  /** 處理 unmergedLocal：併入目前帳號，或捨棄 */
+  resolveUnmerged: (action: 'merge' | 'discard') => Promise<void>;
+  /** 登出時把帳本移出這台裝置；未上傳的異動會保留到同帳號下次登入 */
+  detachAccount: () => void;
+  /** 載入示範帳本；已有真實紀錄時不動作並回傳 false */
+  loadDemoData: () => boolean;
+  /** 只移除示範資料，保留自己記的內容 */
+  clearDemoData: () => void;
+  /** 清空這台裝置上的所有帳本資料 */
   clearAllData: () => void;
 }
 
@@ -104,258 +177,115 @@ export interface BackupSnapshot {
   rebalanceSettings?: RebalanceSettings;
   baseCurrency?: 'TWD' | 'USD';
   fxRate?: number;
+  fxRates?: FxRates;
+  fxMode?: 'auto' | 'manual';
+  autoSnapshot?: boolean;
 }
-
-export const DEMO_PORTFOLIO_SNAPSHOT: BackupSnapshot = {
-  version: 5,
-  exportedAt: '2026-10-18T00:00:00.000Z',
-  watchlist: ['AAPL', 'NVDA', 'MSFT', '2330.TW', '0050.TW'],
-  transactions: [
-    {
-      id: 'demo-tx-1',
-      symbol: 'AAPL',
-      type: 'BUY',
-      shares: 40,
-      price: 175.5,
-      fee: 2,
-      tradedAt: '2024-02-15',
-      note: '建立蘋果基本部位',
-    },
-    {
-      id: 'demo-tx-2',
-      symbol: 'NVDA',
-      type: 'BUY',
-      shares: 30,
-      price: 112.0,
-      fee: 2,
-      tradedAt: '2024-03-20',
-      note: 'AI 算力龍頭加碼',
-    },
-    {
-      id: 'demo-tx-3',
-      symbol: 'MSFT',
-      type: 'BUY',
-      shares: 15,
-      price: 395.0,
-      fee: 2,
-      tradedAt: '2024-04-10',
-      note: '微軟雲端與 AI 布局',
-    },
-    {
-      id: 'demo-tx-4',
-      symbol: '2330.TW',
-      type: 'BUY',
-      shares: 1000,
-      price: 880.0,
-      fee: 20,
-      tradedAt: '2024-05-18',
-      note: '台積電半導體核心',
-    },
-    {
-      id: 'demo-tx-5',
-      symbol: '0050.TW',
-      type: 'BUY',
-      shares: 2000,
-      price: 165.0,
-      fee: 15,
-      tradedAt: '2024-06-05',
-      note: '元大台灣50 大盤核心部位',
-    },
-    {
-      id: 'demo-tx-6',
-      symbol: 'AAPL',
-      type: 'BUY',
-      shares: 10,
-      price: 210.0,
-      fee: 2,
-      tradedAt: '2024-07-22',
-      note: 'Apple Intelligence 發表加碼',
-    },
-    {
-      id: 'demo-tx-7',
-      symbol: 'AAPL',
-      type: 'SELL',
-      shares: 10,
-      price: 232.0,
-      fee: 2,
-      tradedAt: '2024-09-18',
-      note: '波段獲利了結部分部位',
-      realizedGainLoss: 494.6,
-    },
-  ],
-  assets: [
-    {
-      id: 'demo-asset-1',
-      date: '2024-01-01',
-      currency: 'TWD',
-      cash: 300000,
-      securities: 800000,
-      other: 200000,
-      note: '年初資產快照',
-    },
-    {
-      id: 'demo-asset-2',
-      date: '2024-04-01',
-      currency: 'TWD',
-      cash: 250000,
-      securities: 1450000,
-      other: 200000,
-      note: '第一季結算',
-    },
-    {
-      id: 'demo-asset-3',
-      date: '2024-07-01',
-      currency: 'TWD',
-      cash: 200000,
-      securities: 2200000,
-      other: 200000,
-      note: '第二季結算',
-    },
-    {
-      id: 'demo-asset-4',
-      date: '2024-10-01',
-      currency: 'TWD',
-      cash: 280000,
-      securities: 2850000,
-      other: 200000,
-      note: '第三季結算',
-    },
-  ],
-  fireSettings: {
-    monthlyExpense: 50_000,
-    monthlyInvestment: 35_000,
-    expectedAnnualReturn: 8.0,
-    inflationRate: 2.0,
-    swr: 4.0,
-    currentAge: 30,
-    targetRetirementAge: 50,
-    useInflationAdjusted: true,
-    targetFireType: 'STANDARD',
-  },
-  rebalanceSettings: {
-    mode: 'CASH_IN_ONLY',
-    driftThreshold: 3.0,
-    newCashAmount: 100_000,
-    shareLotSize: 'FRACTIONAL_OR_ODD',
-    allocations: [
-      { symbol: 'AAPL', name: 'Apple Inc.', targetWeight: 20 },
-      { symbol: 'NVDA', name: 'NVIDIA Corp.', targetWeight: 25 },
-      { symbol: 'MSFT', name: 'Microsoft Corp.', targetWeight: 20 },
-      { symbol: '2330.TW', name: '台積電', targetWeight: 20 },
-      { symbol: '0050.TW', name: '元大台灣50', targetWeight: 15 },
-    ],
-  },
-};
 
 function genId(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-function round(n: number): number {
-  return Math.round(n * 1e4) / 1e4;
+function oversoldMessage(o: OversoldEntry): string {
+  return `${o.tradedAt} 賣出 ${o.symbol} ${o.requested} 股，超過當時持有的 ${Math.max(0, Math.round(o.available * 1e6) / 1e6)} 股`;
 }
 
-/**
- * 從 transactions 重新計算 holdings（weighted-average 方法）。
- * 規則：
- *  - BUY：加權平均新成本 = (舊股數 × 舊均價 + 新股數 × 新單價 + 手續費) / 總股數
- *  - SELL：扣減股數，平均成本不變（已實現損益另外於 transaction 上記錄）
- *  - 賣超的部分視為無效（reconcile 時不會讓股數變負）
- */
-export function reconcileHoldings(transactions: Transaction[]): Holding[] {
-  const sorted = [...transactions].sort((a, b) =>
-    a.tradedAt.localeCompare(b.tradedAt),
-  );
-  const map = new Map<string, Holding>();
-  for (const t of sorted) {
-    const prev = map.get(t.symbol);
-    if (t.type === 'BUY') {
-      if (!prev) {
-        const avg = t.shares > 0 ? t.price + t.fee / t.shares : t.price;
-        map.set(t.symbol, {
-          symbol: t.symbol,
-          shares: t.shares,
-          avgCost: round(avg),
-        });
-      } else {
-        const newShares = prev.shares + t.shares;
-        const newAvg =
-          newShares > 0
-            ? (prev.shares * prev.avgCost + t.shares * t.price + t.fee) /
-              newShares
-            : prev.avgCost;
-        map.set(t.symbol, {
-          symbol: t.symbol,
-          shares: newShares,
-          avgCost: round(newAvg),
-        });
-      }
-    } else if (t.type === 'SELL') {
-      if (!prev) continue;
-      const newShares = prev.shares - t.shares;
-      if (newShares <= 1e-6) {
-        map.delete(t.symbol);
-      } else {
-        map.set(t.symbol, {
-          symbol: t.symbol,
-          shares: newShares,
-          avgCost: prev.avgCost,
-        });
-      }
-    }
+function isCloudActive(): boolean {
+  const token = useAuthStore.getState().token;
+  return Boolean(token && !token.startsWith('mock-'));
+}
+
+function hasDemo(s: { transactions: Transaction[]; assets: AssetSnapshot[] }): boolean {
+  return s.transactions.some((t) => isDemoId(t.id)) || s.assets.some((a) => isDemoId(a.id));
+}
+
+/** 所有寫入帳本的地方都經過這裡：重算損益、排序、更新持股 */
+function ledgerState(transactions: Transaction[]) {
+  const next = sortNewestFirst(recalculateAllRealizedGains(transactions));
+  return { transactions: next, holdings: reconcileHoldings(next) };
+}
+
+/** 雲端明確拒絕（格式錯、賣超）才算失敗；斷線、逾時、429、5xx 都留著重送 */
+function rejectionMessage(err: unknown): string | null {
+  const res = (err as { response?: { status?: number; data?: { error?: { message?: string } } } })
+    ?.response;
+  if (!res?.status) return null;
+  if (res.status === 401 || res.status === 403 || res.status === 408 || res.status === 429) return null;
+  if (res.status >= 500) return null;
+  return res.data?.error?.message ?? `雲端拒絕這筆資料（${res.status}）`;
+}
+
+interface UnsyncedStash {
+  transactions: Transaction[];
+  assets: AssetSnapshot[];
+  pendingDeletes: string[];
+  pendingAssetDeletes: string[];
+}
+
+const stashKey = (userId: string) => `stock-ledgery-unsynced:${userId}`;
+
+/** 換帳號或登出時，把還沒上傳的異動另外收好，避免混到別人的帳本 */
+function stashUnsynced(userId: string, s: StockState): void {
+  const stash: UnsyncedStash = {
+    transactions: s.transactions.filter(needsUpload),
+    assets: s.assets.filter(needsUpload),
+    pendingDeletes: s.pendingDeletes,
+    pendingAssetDeletes: s.pendingAssetDeletes,
+  };
+  const empty =
+    stash.transactions.length + stash.assets.length === 0 &&
+    stash.pendingDeletes.length + stash.pendingAssetDeletes.length === 0;
+  try {
+    if (!empty) localStorage.setItem(stashKey(userId), JSON.stringify(stash));
+  } catch {
+    /* 儲存空間不可用 */
   }
-  return Array.from(map.values());
 }
 
-/** 計算這筆 SELL 的已實現損益（用 reconcile 到此筆「之前」的 avg cost） */
-export function computeRealizedForSell(
-  transactions: Transaction[],
-  pending: Omit<Transaction, 'id' | 'realizedGainLoss'>,
-): number {
-  const before = reconcileHoldings(transactions);
-  const prev = before.find((h) => h.symbol === pending.symbol);
-  if (!prev) return 0;
-  return round((pending.price - prev.avgCost) * pending.shares - pending.fee);
-}
-
-/** 依時間順序重新計算所有 SELL 交易的已實現損益 */
-export function recalculateAllRealizedGains(transactions: Transaction[]): Transaction[] {
-  const indexed = transactions.map((t, index) => ({ t, index }));
-  indexed.sort((a, b) => a.t.tradedAt.localeCompare(b.t.tradedAt) || b.index - a.index);
-
-  const runningHoldings = new Map<string, Holding>();
-  const updatedMap = new Map<string, Transaction>();
-
-  for (const { t } of indexed) {
-    const prev = runningHoldings.get(t.symbol);
-    if (t.type === 'BUY') {
-      if (!prev) {
-        const avg = t.shares > 0 ? t.price + t.fee / t.shares : t.price;
-        runningHoldings.set(t.symbol, { symbol: t.symbol, shares: t.shares, avgCost: round(avg) });
-      } else {
-        const newShares = prev.shares + t.shares;
-        const newAvg =
-          newShares > 0
-            ? (prev.shares * prev.avgCost + t.shares * t.price + t.fee) / newShares
-            : prev.avgCost;
-        runningHoldings.set(t.symbol, { symbol: t.symbol, shares: newShares, avgCost: round(newAvg) });
-      }
-      updatedMap.set(t.id, { ...t, realizedGainLoss: undefined });
-    } else if (t.type === 'SELL') {
-      const realized = prev ? round((t.price - prev.avgCost) * t.shares - t.fee) : 0;
-      if (prev) {
-        const newShares = prev.shares - t.shares;
-        if (newShares <= 1e-6) {
-          runningHoldings.delete(t.symbol);
-        } else {
-          runningHoldings.set(t.symbol, { symbol: t.symbol, shares: newShares, avgCost: prev.avgCost });
-        }
-      }
-      updatedMap.set(t.id, { ...t, realizedGainLoss: realized });
-    }
+function takeStash(userId: string): UnsyncedStash | null {
+  try {
+    const raw = localStorage.getItem(stashKey(userId));
+    if (!raw) return null;
+    localStorage.removeItem(stashKey(userId));
+    return JSON.parse(raw) as UnsyncedStash;
+  } catch {
+    return null;
   }
+}
 
-  return transactions.map((t) => updatedMap.get(t.id) ?? t);
+let activeSync: Promise<boolean> | null = null;
+
+/** 單筆操作等進行中的同步結束再送，避免兩邊交錯覆蓋 */
+async function settleSync(): Promise<boolean> {
+  if (!activeSync) return false;
+  await activeSync.catch(() => false);
+  return true;
+}
+
+/** 雲端已存的資料列對應回本機；途中又改過的留著待送，途中被刪掉的排入刪除 */
+function linkUploaded(
+  s: StockState,
+  uploaded: Transaction[],
+  serverIds: Map<string, string>,
+  rejected: Map<string, string> = new Map(),
+): Partial<StockState> {
+  const sent = new Map(uploaded.map((t) => [t.id, t]));
+  const present = new Set(s.transactions.map((t) => t.id));
+  const orphaned = [...serverIds].filter(([id]) => sent.has(id) && !present.has(id));
+  return {
+    transactions: s.transactions.map((t) => {
+      const original = sent.get(t.id);
+      if (!original) return t;
+      const unchanged = sameContent(t, original);
+      const serverId = serverIds.get(t.id);
+      if (serverId) {
+        return { ...t, serverId, syncState: unchanged ? undefined : 'pending', syncError: undefined };
+      }
+      const message = rejected.get(t.id);
+      return message && unchanged ? { ...t, syncState: 'failed' as const, syncError: message } : t;
+    }),
+    pendingDeletes: [...s.pendingDeletes, ...orphaned.map(([, serverId]) => serverId)],
+  };
 }
 
 const STORAGE_KEY = 'stock-ledgery-store';
@@ -377,10 +307,19 @@ const DEFAULT_PERSISTED_STATE: PersistedStockState = {
   rebalanceSettings: DEFAULT_REBALANCE_SETTINGS,
   isDemo: false,
   baseCurrency: 'TWD',
-  fxRate: 32.5,
+  fxRate: DEFAULT_FX_RATES.USD,
+  fxRates: DEFAULT_FX_RATES,
+  fxMode: 'auto',
+  autoSnapshot: true,
+  fxUpdatedAt: null,
+  ledgerOwner: null,
+  pendingDeletes: [],
+  pendingAssetDeletes: [],
+  replaceCloudOnSync: false,
+  unmergedLocal: [],
 };
 
-const STORAGE_VERSION = 5;
+const STORAGE_VERSION = 6;
 
 const safeStorage: PersistStorage<PersistedStockState> = {
   getItem: (name) => {
@@ -422,11 +361,32 @@ export const useStockStore = create<StockState>()(
       rebalanceSettings: DEFAULT_REBALANCE_SETTINGS,
       isDemo: false,
       baseCurrency: 'TWD',
-      fxRate: 32.5,
+      fxRate: DEFAULT_FX_RATES.USD,
+      fxRates: DEFAULT_FX_RATES,
+      fxMode: 'auto',
+      autoSnapshot: true,
+      fxUpdatedAt: null,
+      ledgerOwner: null,
+      pendingDeletes: [],
+      pendingAssetDeletes: [],
+      replaceCloudOnSync: false,
+      unmergedLocal: [],
+      lastSyncError: null,
       setSelectedSymbol: (symbol) => set({ selectedSymbol: symbol }),
       setResolution: (resolution) => set({ resolution }),
       setBaseCurrency: (baseCurrency) => set({ baseCurrency }),
-      setFxRate: (fxRate) => set({ fxRate }),
+      setFxRate: (fxRate) =>
+        set((s) => ({ fxRate, fxRates: { ...s.fxRates, USD: fxRate }, fxMode: 'manual' })),
+      // 切回自動時清掉更新時間，useFxSync 會立刻重抓
+      setAutoSnapshot: (autoSnapshot) => set({ autoSnapshot }),
+
+      setFxMode: (fxMode) => set({ fxMode, ...(fxMode === 'auto' ? { fxUpdatedAt: null } : {}) }),
+      applyMarketRates: (rates) =>
+        set((s) => {
+          const fxRates = { ...s.fxRates, ...rates };
+          if (s.fxMode === 'manual') fxRates.USD = s.fxRate;
+          return { fxRates, fxRate: fxRates.USD, fxUpdatedAt: new Date().toISOString() };
+        }),
       setFireSettings: (patch) =>
         set((s) => ({ fireSettings: { ...s.fireSettings, ...patch } })),
       setRebalanceSettings: (patch) =>
@@ -457,367 +417,311 @@ export const useStockStore = create<StockState>()(
           } catch {}
         }
       },
-      addTransaction: async (t, options) => {
-        const state = useStockStore.getState();
-        if (!Number.isFinite(t.shares) || t.shares <= 0) {
-          return { ok: false, error: '股數需為正數' };
-        }
-        if (!Number.isFinite(t.price) || t.price <= 0) {
-          return { ok: false, error: '成交價需為正數' };
-        }
-        if (t.fee < 0) {
-          return { ok: false, error: '手續費不可為負數' };
-        }
-        if (t.type === 'SELL') {
-          const prev = state.holdings.find((h) => h.symbol === t.symbol);
-          if (!prev) {
-            return { ok: false, error: `尚未持有 ${t.symbol}，無法賣出` };
-          }
-          if (t.shares > prev.shares + 1e-6) {
-            return {
-              ok: false,
-              error: `賣出股數 ${t.shares} 超過持有 ${prev.shares}`,
-            };
-          }
-        }
+      addTransaction: async (input, options) => {
+        const state = get();
+        const t = { ...input, symbol: input.symbol.trim().toUpperCase() };
+        const check = validateTransaction(t);
+        if (!check.ok) return check;
 
-        const token = useAuthStore.getState().token;
-        const isCloudActive = Boolean(token && !token.startsWith('mock-'));
-
-        if (isCloudActive) {
-          try {
-            const res = await apiClient.post('/transactions', {
-              symbol: t.symbol,
-              type: t.type,
-              shares: t.shares,
-              price: t.price,
-              fee: t.fee,
-              tax: 0,
-              tradedAt: t.tradedAt,
-              note: t.note || null,
-            });
-
-            if (res.data?.success && res.data?.data?.transaction) {
-              const serverTxn = res.data.data.transaction;
-              const full: Transaction = {
-                id: serverTxn.id,
-                symbol: serverTxn.symbol,
-                type: serverTxn.type,
-                shares: serverTxn.shares,
-                price: serverTxn.price,
-                fee: serverTxn.fee,
-                tradedAt: serverTxn.tradedAt,
-                note: serverTxn.note || undefined,
-                realizedGainLoss: serverTxn.realizedGainLoss != null ? serverTxn.realizedGainLoss : undefined,
-              };
-
-              const currentList = state.transactions.filter((x) => x.id !== full.id);
-              const nextTxns = [full, ...currentList].sort((a, b) => b.tradedAt.localeCompare(a.tradedAt));
-              set({
-                transactions: nextTxns,
-                holdings: reconcileHoldings(nextTxns),
-                isDemo: false,
-              });
-
-              return {
-                ok: true,
-                realizedGainLoss: full.realizedGainLoss,
-                synced: true,
-              };
-            }
-          } catch (apiErr: any) {
-            if (apiErr.response?.data?.error?.message) {
-              return { ok: false, error: apiErr.response.data.error.message };
-            }
-            console.warn('[Cloud transaction save failed, falling back to local]', apiErr);
-          }
-        }
-
-        // Local fallback / offline mode
-        const realized =
-          t.type === 'SELL'
-            ? computeRealizedForSell(state.transactions, t)
-            : undefined;
+        const baseTxns = options?.clearDemoFirst
+          ? state.transactions.filter((x) => !isDemoId(x.id))
+          : state.transactions;
+        const cloud = isCloudActive();
         const full: Transaction = {
-          id: genId(),
           ...t,
-          ...(realized != null ? { realizedGainLoss: realized } : {}),
+          id: genId(),
+          createdAt: new Date().toISOString(),
+          ...(cloud ? { syncState: 'pending' as const } : {}),
         };
-        const baseTxns = options?.clearDemoFirst ? [] : state.transactions;
-        const nextTxns = [full, ...baseTxns];
-        set({
-          transactions: nextTxns,
-          holdings: reconcileHoldings(nextTxns),
-          isDemo: false,
-        });
-        return {
-          ok: true,
-          realizedGainLoss: realized,
-          synced: false,
-          warning: isCloudActive ? '網路暫時無法連線至雲端，已為您安全暫存於本機' : undefined,
-        };
+        const oversold = findNewOversold(baseTxns, [full, ...baseTxns]);
+        if (oversold.length > 0) return { ok: false, error: oversoldMessage(oversold[0]) };
+
+        const assets = options?.clearDemoFirst
+          ? state.assets.filter((a) => !isDemoId(a.id))
+          : state.assets;
+        const next = ledgerState([full, ...baseTxns]);
+        set({ ...next, assets, isDemo: hasDemo({ transactions: next.transactions, assets }) });
+        const realizedGainLoss = next.transactions.find((x) => x.id === full.id)?.realizedGainLoss;
+        if (!cloud) return { ok: true, realizedGainLoss, synced: false };
+
+        if (await settleSync()) {
+          const current = get().transactions.find((x) => x.id === full.id);
+          if (current?.serverId && !current.syncState) {
+            return { ok: true, realizedGainLoss, synced: true };
+          }
+        }
+        try {
+          const res = await apiClient.post('/transactions', toCloudTransaction(full));
+          const saved = res.data?.data?.transaction;
+          if (!saved?.id) throw new Error('雲端回應格式不符');
+          set((s) => linkUploaded(s, [full], new Map([[full.id, saved.id]])));
+          return { ok: true, realizedGainLoss, synced: true };
+        } catch (err) {
+          const rejected = rejectionMessage(err);
+          if (rejected) {
+            set((s) => ledgerState(s.transactions.filter((x) => x.id !== full.id)));
+            return { ok: false, error: rejected };
+          }
+          return {
+            ok: true,
+            realizedGainLoss,
+            synced: false,
+            warning: '目前連不上雲端，這筆已存在本機，恢復連線後會自動上傳',
+          };
+        }
       },
       addTransactionsBatch: async (items) => {
-        const state = useStockStore.getState();
-        const validItems: Transaction[] = [];
         const errors: string[] = [];
-        const token = useAuthStore.getState().token;
-        const isCloudActive = Boolean(token && !token.startsWith('mock-'));
+        const cloud = isCloudActive();
+        const now = Date.now();
+        const accepted: Transaction[] = [];
 
-        // Sort items chronologically (oldest to newest) to maintain sound accounting
-        const sorted = [...items].sort((a, b) => a.tradedAt.localeCompare(b.tradedAt));
-
-        for (let i = 0; i < sorted.length; i++) {
-          const t = sorted[i];
-          if (
-            !t.symbol ||
-            !Number.isFinite(t.shares) ||
-            t.shares <= 0 ||
-            !Number.isFinite(t.price) ||
-            t.price <= 0
-          ) {
-            errors.push(`第 ${i + 1} 筆 (${t.symbol || '無代號'}) 資料不完整或金額無效`);
-            continue;
+        items.forEach((item, i) => {
+          const t = { ...item, symbol: (item.symbol ?? '').trim().toUpperCase(), fee: item.fee || 0 };
+          const check = validateTransaction(t);
+          if (!check.ok) {
+            errors.push(`第 ${i + 1} 筆（${t.symbol || '無代號'}）：${check.error}`);
+            return;
           }
-
-          let txnId = genId();
-          if (isCloudActive) {
-            try {
-              const res = await apiClient.post('/transactions', {
-                symbol: t.symbol,
-                type: t.type,
-                shares: t.shares,
-                price: t.price,
-                fee: t.fee,
-                tax: 0,
-                tradedAt: t.tradedAt,
-                note: t.note || null,
-              });
-              if (res.data?.success && res.data?.data?.transaction?.id) {
-                txnId = res.data.data.transaction.id;
-              }
-            } catch (err) {
-              console.warn('[Cloud batch save item error, fallback to local]', err);
-            }
-          }
-
-          validItems.push({
-            id: txnId,
-            symbol: t.symbol,
-            type: t.type,
-            shares: t.shares,
-            price: t.price,
-            fee: t.fee || 0,
-            tradedAt: t.tradedAt,
-            note: t.note,
+          accepted.push({
+            ...t,
+            id: genId(),
+            // 逐筆遞增，保住檔案裡同一天的先後
+            createdAt: new Date(now + i).toISOString(),
+            ...(cloud ? { syncState: 'pending' as const } : {}),
           });
+        });
+
+        const existing = get().transactions;
+        // 賣超的賣出逐筆剔除，直到剩下的都成立
+        let valid = accepted;
+        for (;;) {
+          const bad = findNewOversold(existing, [...valid, ...existing]);
+          const ids = new Set(valid.map((t) => t.id));
+          const mine = bad.filter((o) => ids.has(o.id));
+          if (mine.length === 0) break;
+          const first = mine[0];
+          errors.push(oversoldMessage(first));
+          valid = valid.filter((t) => t.id !== first.id);
         }
 
-        if (validItems.length > 0) {
-          const combined = [...validItems, ...state.transactions];
-          const recalculated = recalculateAllRealizedGains(combined);
-          recalculated.sort((a, b) => b.tradedAt.localeCompare(a.tradedAt));
-          set({
-            transactions: recalculated,
-            holdings: reconcileHoldings(recalculated),
-            isDemo: false,
-          });
+        if (valid.length > 0) {
+          const next = ledgerState([...valid, ...existing]);
+          set({ ...next, isDemo: hasDemo({ transactions: next.transactions, assets: get().assets }) });
+          if (cloud) await get().syncFromCloud();
         }
 
+        const after = new Map(get().transactions.map((t) => [t.id, t]));
+        const rejected = valid.filter((t) => after.get(t.id)?.syncState === 'failed');
+        for (const t of rejected) {
+          errors.push(`${t.tradedAt} ${t.symbol}：${after.get(t.id)?.syncError ?? '雲端拒收'}（仍保留在本機）`);
+        }
         return {
-          importedCount: validItems.length,
-          failedCount: errors.length,
+          importedCount: valid.length,
+          failedCount: items.length - valid.length,
           errors,
         };
       },
       updateTransaction: async (id, patch) => {
-        const state = useStockStore.getState();
+        const state = get();
         const existing = state.transactions.find((t) => t.id === id);
-        if (!existing) {
-          return { ok: false, error: '找不到指定交易紀錄' };
-        }
-        const updatedTarget = { ...existing, ...patch };
-        if (!Number.isFinite(updatedTarget.shares) || updatedTarget.shares <= 0) {
-          return { ok: false, error: '股數需為正數' };
-        }
-        if (!Number.isFinite(updatedTarget.price) || updatedTarget.price <= 0) {
-          return { ok: false, error: '成交價需為正數' };
-        }
-        if (updatedTarget.fee < 0) {
-          return { ok: false, error: '手續費不能為負數' };
+        if (!existing) return { ok: false, error: '找不到指定交易紀錄' };
+        const cloud = isCloudActive();
+        const updated: Transaction = {
+          ...existing,
+          ...patch,
+          id,
+          symbol: (patch.symbol ?? existing.symbol).trim().toUpperCase(),
+          syncState: cloud || existing.serverId ? 'pending' : undefined,
+          syncError: undefined,
+        };
+        const check = validateTransaction(updated);
+        if (!check.ok) return check;
+        const candidate = state.transactions.map((t) => (t.id === id ? updated : t));
+        const oversold = findNewOversold(state.transactions, candidate);
+        if (oversold.length > 0) return { ok: false, error: oversoldMessage(oversold[0]) };
+
+        set(ledgerState(candidate));
+        const realizedGainLoss = get().transactions.find((t) => t.id === id)?.realizedGainLoss;
+        if (!cloud || isDemoId(id)) return { ok: true, realizedGainLoss, synced: false };
+        await settleSync();
+        const current = get().transactions.find((t) => t.id === id);
+        if (!current?.serverId) {
+          await get().syncFromCloud();
+          const after = get().transactions.find((t) => t.id === id);
+          return after?.syncState === 'failed'
+            ? { ok: true, realizedGainLoss, synced: false, warning: `雲端沒有收下：${after.syncError}` }
+            : { ok: true, realizedGainLoss, synced: Boolean(after?.serverId && !after.syncState) };
         }
 
-        const token = useAuthStore.getState().token;
-        const isCloudActive = Boolean(token && !token.startsWith('mock-'));
-
-        if (isCloudActive) {
-          try {
-            const res = await apiClient.put(`/transactions/${id}`, {
-              symbol: updatedTarget.symbol,
-              type: updatedTarget.type,
-              shares: updatedTarget.shares,
-              price: updatedTarget.price,
-              fee: updatedTarget.fee,
-              tradedAt: updatedTarget.tradedAt,
-              note: updatedTarget.note || null,
-            });
-
-            if (res.data?.success && res.data?.data?.transaction) {
-              const serverTxn = res.data.data.transaction;
-              const candidateTxns = state.transactions.map((t) =>
-                t.id === id
-                  ? {
-                      ...t,
-                      symbol: serverTxn.symbol,
-                      type: serverTxn.type,
-                      shares: serverTxn.shares,
-                      price: serverTxn.price,
-                      fee: serverTxn.fee,
-                      tradedAt: serverTxn.tradedAt,
-                      note: serverTxn.note || undefined,
-                      realizedGainLoss: serverTxn.realizedGainLoss != null ? serverTxn.realizedGainLoss : undefined,
-                    }
-                  : t
-              );
-              const recalculated = recalculateAllRealizedGains(candidateTxns);
-              set({
-                transactions: recalculated,
-                holdings: reconcileHoldings(recalculated),
-            isDemo: false,
-              });
-              const targetAfter = recalculated.find((t) => t.id === id);
-              return { ok: true, realizedGainLoss: targetAfter?.realizedGainLoss, synced: true };
-            }
-          } catch (apiErr: any) {
-            if (apiErr.response?.data?.error?.message) {
-              return { ok: false, error: apiErr.response.data.error.message };
-            }
-            console.warn('[Cloud update failed, falling back to local]', apiErr);
+        try {
+          const { clientId: _clientId, ...body } = toCloudTransaction(updated);
+          await apiClient.put(`/transactions/${current.serverId}`, body);
+          set((s) => linkUploaded(s, [updated], new Map([[id, current.serverId!]])));
+          return { ok: true, realizedGainLoss, synced: true };
+        } catch (err) {
+          const rejected = rejectionMessage(err);
+          if (rejected) {
+            set((s) => ledgerState(s.transactions.map((t) => (t.id === id ? existing : t))));
+            return { ok: false, error: rejected };
           }
-        }
-
-        // Local fallback
-        const candidateTxns = state.transactions.map((t) =>
-          t.id === id ? updatedTarget : t
-        );
-        const recalculated = recalculateAllRealizedGains(candidateTxns);
-        set({
-          transactions: recalculated,
-          holdings: reconcileHoldings(recalculated),
-        });
-        const targetAfter = recalculated.find((t) => t.id === id);
-        return { ok: true, realizedGainLoss: targetAfter?.realizedGainLoss, synced: false };
-      },
-      removeTransaction: async (id: string) => {
-        const token = useAuthStore.getState().token;
-        const isCloudActive = Boolean(token && !token.startsWith('mock-'));
-
-        if (isCloudActive) {
-          try {
-            await apiClient.delete(`/transactions/${id}`);
-          } catch (apiErr) {
-            console.warn('[Cloud delete failed, falling back to local delete]', apiErr);
-          }
-        }
-
-        useStockStore.setState((s) => {
-          const nextTxns = recalculateAllRealizedGains(
-            s.transactions.filter((t) => t.id !== id)
-          );
           return {
-            transactions: nextTxns,
-            holdings: reconcileHoldings(nextTxns),
-          isDemo: false,
+            ok: true,
+            realizedGainLoss,
+            synced: false,
+            warning: '目前連不上雲端，修改已存在本機，恢復連線後會自動上傳',
+          };
+        }
+      },
+      removeTransaction: async (id) => {
+        const state = get();
+        const target = state.transactions.find((t) => t.id === id);
+        if (!target) return { ok: false, error: '找不到指定交易紀錄' };
+        const rest = state.transactions.filter((t) => t.id !== id);
+        const oversold = findNewOversold(state.transactions, rest);
+        if (oversold.length > 0) {
+          return {
+            ok: false,
+            error: `刪除後會變成賣超：${oversoldMessage(oversold[0])}。請先刪除或修改該筆賣出`,
+          };
+        }
+        set({
+          ...ledgerState(rest),
+          isDemo: hasDemo({ transactions: rest, assets: state.assets }),
+          pendingDeletes: target.serverId
+            ? [...state.pendingDeletes, target.serverId]
+            : state.pendingDeletes,
+        });
+        if (!isCloudActive() || isDemoId(id)) return { ok: true, synced: false };
+        const waited = await settleSync();
+        if (!target.serverId) {
+          // 上傳到一半才刪：雲端那筆已排入待刪，再同步一次清掉
+          if (waited && get().pendingDeletes.length > 0) await get().syncFromCloud();
+          return { ok: true, synced: get().pendingDeletes.length === 0 };
+        }
+        if (waited && !get().pendingDeletes.includes(target.serverId)) return { ok: true, synced: true };
+        try {
+          await apiClient.delete(`/transactions/${target.serverId}`);
+          set((s) => ({ pendingDeletes: s.pendingDeletes.filter((x) => x !== target.serverId) }));
+          return { ok: true, synced: true };
+        } catch (err) {
+          const status = (err as { response?: { status?: number } })?.response?.status;
+          if (status === 404) {
+            set((s) => ({ pendingDeletes: s.pendingDeletes.filter((x) => x !== target.serverId) }));
+            return { ok: true, synced: true };
+          }
+          const rejected = rejectionMessage(err);
+          if (rejected) {
+            set((s) => ({
+              ...ledgerState([target, ...s.transactions]),
+              pendingDeletes: s.pendingDeletes.filter((x) => x !== target.serverId),
+            }));
+            return { ok: false, error: rejected };
+          }
+          return {
+            ok: true,
+            synced: false,
+            warning: '目前連不上雲端，恢復連線後會自動從雲端刪除',
+          };
+        }
+      },
+      addAssetSnapshot: async (a) => {
+        const cloud = isCloudActive();
+        const same = get().assets.find((x) => x.date === a.date && x.currency === a.currency);
+        const item: AssetSnapshot = {
+          ...a,
+          id: same?.id ?? genId(),
+          serverId: same?.serverId,
+          syncState: cloud || same?.serverId ? 'pending' : undefined,
+        };
+        set((s) => {
+          const assets = [
+            ...s.assets.filter((x) => !(x.date === a.date && x.currency === a.currency)),
+            item,
+          ].sort((x, y) => x.date.localeCompare(y.date));
+          return { assets, isDemo: hasDemo({ transactions: s.transactions, assets }) };
+        });
+        if (cloud) await get().syncFromCloud();
+      },
+      removeAssetSnapshot: async (id) => {
+        const target = get().assets.find((a) => a.id === id);
+        if (!target) return;
+        set((s) => {
+          const assets = s.assets.filter((a) => a.id !== id);
+          return {
+            assets,
+            isDemo: hasDemo({ transactions: s.transactions, assets }),
+            pendingAssetDeletes: target.serverId
+              ? [...s.pendingAssetDeletes, target.serverId]
+              : s.pendingAssetDeletes,
           };
         });
-      },
-      addAssetSnapshot: async (a: Omit<AssetSnapshot, 'id'>) => {
-        const token = useAuthStore.getState().token;
-        const isCloudActive = Boolean(token && !token.startsWith('mock-'));
-
-        if (isCloudActive) {
-          try {
-            const res = await apiClient.post('/assets', {
-              date: a.date,
-              currency: a.currency,
-              cash: a.cash,
-              securities: a.securities,
-              other: a.other,
-              note: a.note || null,
-            });
-            if (res.data?.success && res.data?.data) {
-              const serverAsset = res.data.data;
-              const item: AssetSnapshot = {
-                id: serverAsset.id,
-                date: serverAsset.date,
-                currency: serverAsset.currency,
-                cash: serverAsset.cash,
-                securities: serverAsset.securities,
-                other: serverAsset.other,
-                note: serverAsset.note || undefined,
-              };
-              set((s) => ({
-                assets: [...s.assets.filter((x) => x.id !== item.id), item].sort((x, y) =>
-                  x.date.localeCompare(y.date)
-                ),
-              }));
-              return;
-            }
-          } catch (apiErr) {
-            console.warn('[Cloud asset snapshot save failed, falling back to local]', apiErr);
-          }
-        }
-
-        set((s) => ({
-          assets: [...s.assets, { id: genId(), ...a }].sort((x, y) =>
-            x.date.localeCompare(y.date)
-          ),
-        }));
-      },
-      removeAssetSnapshot: async (id: string) => {
-        const token = useAuthStore.getState().token;
-        const isCloudActive = Boolean(token && !token.startsWith('mock-'));
-
-        if (isCloudActive) {
-          try {
-            await apiClient.delete(`/assets/${id}`);
-          } catch (apiErr) {
-            console.warn('[Cloud asset delete failed]', apiErr);
-          }
-        }
-
-        set((s) => ({ assets: s.assets.filter((a) => a.id !== id) }));
+        if (target.serverId && isCloudActive()) await get().syncFromCloud();
       },
       setLinePrefs: (patch: Partial<LinePrefs>) =>
         set((s) => ({ linePrefs: { ...s.linePrefs, ...patch } })),
-      importBackup: (snapshot: BackupSnapshot) =>
+      importBackup: (snapshot) => {
+        const { valid, skipped } = sanitizeTransactions(snapshot.transactions);
+        const next = ledgerState(backfillCreatedAt(sortNewestFirst(valid)));
+        const assets = (snapshot.assets ?? []).map(
+          ({ serverId: _s, syncState: _st, syncError: _e, ...a }) => ({ ...a, id: a.id || genId() }),
+        );
         set((s) => ({
-          watchlist: snapshot.watchlist?.length
-            ? snapshot.watchlist
-            : s.watchlist,
-          transactions: snapshot.transactions ?? [],
-          assets: snapshot.assets ?? [],
+          ...next,
+          watchlist: snapshot.watchlist?.length ? snapshot.watchlist : s.watchlist,
+          assets,
           linePrefs: snapshot.linePrefs ?? s.linePrefs,
           fireSettings: snapshot.fireSettings ?? s.fireSettings,
           rebalanceSettings: snapshot.rebalanceSettings ?? s.rebalanceSettings,
           baseCurrency: snapshot.baseCurrency ?? s.baseCurrency,
           fxRate: snapshot.fxRate ?? s.fxRate,
-          holdings: reconcileHoldings(snapshot.transactions ?? []),
-          isDemo: false,
-        })),
+          fxRates: snapshot.fxRates ?? { ...s.fxRates, USD: snapshot.fxRate ?? s.fxRate },
+          fxMode: snapshot.fxMode ?? s.fxMode,
+          autoSnapshot: snapshot.autoSnapshot ?? s.autoSnapshot,
+          isDemo: hasDemo({ transactions: next.transactions, assets }),
+          unmergedLocal: [],
+          pendingDeletes: [],
+          pendingAssetDeletes: [],
+          // 已登入時，匯入的意思是「以這份為準」，雲端也要一起換掉
+          replaceCloudOnSync: isCloudActive(),
+        }));
+        if (isCloudActive()) void get().syncFromCloud();
+        return { imported: valid.length, skipped };
+      },
       loadDemoData: () => {
+        const s = get();
+        const hasReal =
+          s.transactions.some((t) => !isDemoId(t.id)) || s.assets.some((a) => !isDemoId(a.id));
+        if (hasReal) return false;
         const demo = DEMO_PORTFOLIO_SNAPSHOT;
         set({
+          ...ledgerState(backfillCreatedAt(demo.transactions)),
           watchlist: demo.watchlist,
-          transactions: demo.transactions,
           assets: demo.assets,
           fireSettings: demo.fireSettings ?? DEFAULT_FIRE_SETTINGS,
           rebalanceSettings: demo.rebalanceSettings ?? DEFAULT_REBALANCE_SETTINGS,
-          holdings: reconcileHoldings(demo.transactions),
           isDemo: true,
         });
+        return true;
       },
-      clearAllData: () => {
+      clearDemoData: () =>
+        set((s) => {
+          const transactions = s.transactions.filter((t) => !isDemoId(t.id));
+          const assets = s.assets.filter((a) => !isDemoId(a.id));
+          return {
+            ...ledgerState(transactions),
+            assets,
+            isDemo: false,
+            ...(transactions.length + assets.length === 0
+              ? {
+                  watchlist: DEFAULT_WATCHLIST,
+                  fireSettings: DEFAULT_FIRE_SETTINGS,
+                  rebalanceSettings: DEFAULT_REBALANCE_SETTINGS,
+                }
+              : {}),
+          };
+        }),
+      clearAllData: () =>
         set({
           watchlist: DEFAULT_WATCHLIST,
           transactions: [],
@@ -826,88 +730,78 @@ export const useStockStore = create<StockState>()(
           rebalanceSettings: DEFAULT_REBALANCE_SETTINGS,
           holdings: [],
           isDemo: false,
-        });
+          pendingDeletes: [],
+          pendingAssetDeletes: [],
+          replaceCloudOnSync: false,
+          unmergedLocal: [],
+          lastSyncError: null,
+        }),
+      detachAccount: () => {
+        const s = get();
+        // 從沒同步過的帳本（ledgerOwner 為 null）是這台裝置自己的，不能跟著登出刪掉
+        if (!s.ledgerOwner) return;
+        stashUnsynced(s.ledgerOwner, s);
+        get().clearAllData();
+        set({ ledgerOwner: null });
       },
-      syncFromCloud: async () => {
-        const token = useAuthStore.getState().token;
-        if (!token || token.startsWith('mock-')) return false;
-
-        set({ isSyncing: true });
+      resolveUnmerged: async (action) => {
+        const pending = get().unmergedLocal;
+        if (action === 'merge' && pending.length > 0) {
+          const existing = get().transactions;
+          set(
+            ledgerState([
+              ...pending.map((t) => ({ ...t, serverId: undefined, syncState: 'pending' as const })),
+              ...existing,
+            ]),
+          );
+        }
+        set({ unmergedLocal: [] });
+        if (action === 'merge') await get().syncFromCloud();
+      },
+      syncFromCloud: () => {
+        if (activeSync) return activeSync;
+        activeSync = runSync(set, get).finally(() => {
+          activeSync = null;
+        });
+        return activeSync;
+      },
+      retryFailed: () => {
+        const reset = <T extends { syncState?: string }>(x: T) =>
+          x.syncState === 'failed' ? { ...x, syncState: 'pending' as const, syncError: undefined } : x;
+        set((s) => ({ transactions: s.transactions.map(reset), assets: s.assets.map(reset) }));
+        return get().syncFromCloud();
+      },
+      replaceCloud: async () => {
+        await settleSync();
+        set({ replaceCloudOnSync: true });
+        return get().syncFromCloud();
+      },
+      reloadFromCloud: async () => {
+        const userId = useAuthStore.getState().user?.id;
+        if (!isCloudActive() || !userId) return false;
+        await settleSync();
         try {
           const res = await apiClient.get('/backup/export');
-          if (res.data?.success && res.data?.data) {
-            const data = res.data.data;
-            const hasCloudTxns =
-              Array.isArray(data.transactions) && data.transactions.length > 0;
-            const hasCloudAssets =
-              Array.isArray(data.assets) && data.assets.length > 0;
-
-            if (hasCloudTxns || hasCloudAssets) {
-              const cloudTxns: Transaction[] = (data.transactions || []).map(
-                (t: any) => ({
-                  id: t.id,
-                  symbol: t.symbol,
-                  type: t.type,
-                  shares: Number(t.shares),
-                  price: Number(t.price),
-                  fee: Number(t.fee || 0),
-                  tradedAt: t.tradedAt,
-                  note: t.note || undefined,
-                  realizedGainLoss:
-                    t.realizedGainLoss != null
-                      ? Number(t.realizedGainLoss)
-                      : undefined,
-                })
-              );
-              const cloudAssets: AssetSnapshot[] = (data.assets || []).map(
-                (a: any) => ({
-                  id: a.id,
-                  date: a.date,
-                  currency: a.currency,
-                  cash: Number(a.cash),
-                  securities: Number(a.securities),
-                  other: Number(a.other),
-                  note: a.note || undefined,
-                })
-              );
-
-              set({
-                transactions: cloudTxns,
-                holdings: reconcileHoldings(cloudTxns),
-                assets: cloudAssets,
-                ...(Array.isArray(data.watchlist) && data.watchlist.length > 0
-                  ? { watchlist: data.watchlist }
-                  : {}),
-                ...(data.linePrefs ? { linePrefs: data.linePrefs } : {}),
-                isDemo: false,
-              });
-              return true;
-            } else {
-              // 雲端目前無紀錄：若本地有累積資料，自動備份推送至雲端
-              const localTxns = get().transactions;
-              const localAssets = get().assets;
-              if (localTxns.length > 0 || localAssets.length > 0) {
-                try {
-                  await apiClient.post('/backup/import', {
-                    version: 1,
-                    watchlist: get().watchlist,
-                    transactions: localTxns,
-                    assets: localAssets,
-                    linePrefs: get().linePrefs,
-                  });
-                  return true;
-                } catch (e) {
-                  console.warn('[Auto upload local data to cloud failed]', e);
-                }
-              }
-            }
-          }
+          const cloud = res.data?.data;
+          if (!Array.isArray(cloud?.transactions)) throw new Error('雲端回應格式不符');
+          set({
+            ...ledgerState(mergeTransactions([], cloud.transactions)),
+            assets: mergeAssets([], Array.isArray(cloud.assets) ? cloud.assets : []),
+            ...(cloud.watchlist?.length ? { watchlist: cloud.watchlist } : {}),
+            ...(cloud.linePrefs ? { linePrefs: cloud.linePrefs } : {}),
+            ledgerOwner: userId,
+            isDemo: false,
+            pendingDeletes: [],
+            pendingAssetDeletes: [],
+            unmergedLocal: [],
+            replaceCloudOnSync: false,
+            lastSyncError: null,
+          });
+          return true;
         } catch (err) {
-          console.warn('[Sync from cloud error]:', err);
-        } finally {
-          set({ isSyncing: false });
+          set({ lastSyncError: rejectionMessage(err) ?? '連不上雲端，這台裝置的內容沒有變動' });
+          return false;
         }
-        return false;
       },
     }),
     {
@@ -926,6 +820,15 @@ export const useStockStore = create<StockState>()(
         isDemo: state.isDemo,
         baseCurrency: state.baseCurrency,
         fxRate: state.fxRate,
+        fxRates: state.fxRates,
+        fxMode: state.fxMode,
+        autoSnapshot: state.autoSnapshot,
+        fxUpdatedAt: state.fxUpdatedAt,
+        ledgerOwner: state.ledgerOwner,
+        pendingDeletes: state.pendingDeletes,
+        pendingAssetDeletes: state.pendingAssetDeletes,
+        replaceCloudOnSync: state.replaceCloudOnSync,
+        unmergedLocal: state.unmergedLocal,
       }),
       migrate: (persistedState, version): PersistedStockState => {
         const state = (persistedState ?? {}) as Partial<PersistedStockState> & {
@@ -959,10 +862,23 @@ export const useStockStore = create<StockState>()(
               state.rebalanceSettings ?? DEFAULT_REBALANCE_SETTINGS,
           };
         }
-        // v4 → v5：把已存的 holdings 欄位丟掉（onRehydrateStorage 會重算）
+        // v5 → v6：補上建立時間與雲端 id；自訂過的匯率視為手動模式
+        const fxRate = state.fxRate ?? DEFAULT_FX_RATES.USD;
+        const upgraded = backfillCreatedAt(state.transactions ?? []).map((t) =>
+          !t.serverId && isServerUuid(t.id) ? { ...t, serverId: t.id } : t,
+        );
         return {
           ...DEFAULT_PERSISTED_STATE,
           ...state,
+          transactions: upgraded,
+          assets: (state.assets ?? []).map((a) =>
+            !a.serverId && isServerUuid(a.id) ? { ...a, serverId: a.id } : a,
+          ),
+          fxRate,
+          fxRates: { ...DEFAULT_FX_RATES, USD: fxRate },
+          fxMode: fxRate === DEFAULT_FX_RATES.USD ? 'auto' : 'manual',
+          ledgerOwner:
+            upgraded.some((t) => t.serverId) ? (useAuthStore.getState().user?.id ?? null) : null,
           linePrefs: state.linePrefs ?? DEFAULT_LINE_PREFS,
           fireSettings: state.fireSettings ?? DEFAULT_FIRE_SETTINGS,
           rebalanceSettings:
@@ -971,12 +887,222 @@ export const useStockStore = create<StockState>()(
       },
       onRehydrateStorage: () => (state) => {
         if (state) {
-          state.holdings = reconcileHoldings(state.transactions);
+          const next = ledgerState(state.transactions);
+          state.transactions = next.transactions;
+          state.holdings = next.holdings;
+          state.isDemo = hasDemo(state);
         }
       },
     },
   ),
 );
+
+type SetState = (
+  partial: Partial<StockState> | ((s: StockState) => Partial<StockState>),
+) => void;
+
+/** 送出本機未上傳的異動。遇到斷線直接丟出，讓這輪同步停下來、資料原封不動 */
+async function pushLocalChanges(set: SetState, get: () => StockState): Promise<string | null> {
+  let notice: string | null = null;
+  for (const serverId of get().pendingDeletes) {
+    try {
+      await apiClient.delete(`/transactions/${serverId}`);
+    } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      // 404 = 別處已刪；422 = 雲端不允許刪（會賣超），兩者都不再重試
+      if (status !== 404) {
+        const rejected = rejectionMessage(err);
+        if (!rejected) throw err;
+        notice = `有一筆刪除雲端沒有接受，已還原：${rejected}`;
+      }
+    }
+    set((s) => ({ pendingDeletes: s.pendingDeletes.filter((x) => x !== serverId) }));
+  }
+  for (const serverId of get().pendingAssetDeletes) {
+    await apiClient.delete(`/assets/${serverId}`);
+    set((s) => ({ pendingAssetDeletes: s.pendingAssetDeletes.filter((x) => x !== serverId) }));
+  }
+
+  const markFailed = (id: string, message: string) =>
+    set((s) => ({
+      transactions: s.transactions.map((t) =>
+        t.id === id ? { ...t, syncState: 'failed' as const, syncError: message } : t,
+      ),
+    }));
+
+  const edited = get().transactions.filter((t) => t.serverId && t.syncState === 'pending');
+  for (const t of edited) {
+    try {
+      const { clientId: _clientId, ...body } = toCloudTransaction(t);
+      await apiClient.put(`/transactions/${t.serverId}`, body);
+      set((s) => linkUploaded(s, [t], new Map([[t.id, t.serverId!]])));
+    } catch (err) {
+      const rejected = rejectionMessage(err);
+      if (!rejected) throw err;
+      markFailed(t.id, rejected);
+    }
+  }
+
+  // 由舊到新送，後端才能逐筆檢查賣超並保住同日先後
+  const created = get()
+    .transactions.filter((t) => !t.serverId && !isDemoId(t.id) && t.syncState !== 'failed')
+    .reverse();
+  for (let i = 0; i < created.length; i += BATCH_LIMIT) {
+    const chunk = created.slice(i, i + BATCH_LIMIT);
+    const res = await apiClient.post('/transactions/batch', { items: chunk.map(toCloudTransaction) });
+    const data = res.data?.data ?? {};
+    const serverIds = new Map<string, string>(
+      (data.transactions ?? [])
+        .filter((t: { clientId?: string | null }) => t.clientId)
+        .map((t: { clientId: string; id: string }) => [t.clientId, t.id]),
+    );
+    const rejected = new Map<string, string>(
+      (data.rejected ?? []).map((r: { index: number; message: string }) => [chunk[r.index]?.id, r.message]),
+    );
+    set((s) => linkUploaded(s, chunk, serverIds, rejected));
+  }
+
+  for (const a of combineSnapshots(get().assets.filter(needsUpload))) {
+    try {
+      const res = await apiClient.post('/assets', {
+        date: a.date,
+        currency: a.currency,
+        cash: a.cash,
+        securities: a.securities,
+        other: a.other,
+        note: a.note || null,
+      });
+      const saved = res.data?.data;
+      if (!saved?.id) continue;
+      set((s) => ({
+        assets: [
+          ...s.assets.filter((x) => !(x.date === a.date && x.currency === a.currency)),
+          fromCloudAsset(saved, a.id),
+        ].sort((x, y) => x.date.localeCompare(y.date)),
+      }));
+    } catch (err) {
+      const rejected = rejectionMessage(err);
+      if (!rejected) throw err;
+      set((s) => ({
+        assets: s.assets.map((x) =>
+          x.id === a.id ? { ...x, syncState: 'failed' as const, syncError: rejected } : x,
+        ),
+      }));
+    }
+  }
+  return notice;
+}
+
+async function runSync(set: SetState, get: () => StockState): Promise<boolean> {
+  const userId = useAuthStore.getState().user?.id;
+  if (!isCloudActive() || !userId) return false;
+  set({ isSyncing: true });
+  let notice: string | null = null;
+  try {
+    // 這台裝置上是別人的帳本：先收好對方未上傳的部分，再換成目前帳號
+    const owner = get().ledgerOwner;
+    if (owner && owner !== userId) get().detachAccount();
+
+    if (get().ledgerOwner !== userId && get().replaceCloudOnSync) {
+      // 已明確選擇以這台裝置為準，不可以走下面「先收起本機內容」的流程，否則會拿空帳本蓋掉雲端
+      set({ ledgerOwner: userId, unmergedLocal: [] });
+    } else if (get().ledgerOwner !== userId) {
+      const res = await apiClient.get('/backup/export');
+      const cloud = res.data?.data;
+      if (!cloud) throw new Error('雲端回應格式不符');
+      const cloudTxns = Array.isArray(cloud.transactions) ? cloud.transactions : [];
+      const local = get().transactions.filter((t) => !isDemoId(t.id));
+      const stash = takeStash(userId);
+      const cloudIsEmpty = cloudTxns.length === 0 && !(cloud.assets?.length > 0);
+
+      // 雲端是空的：登入前的紀錄直接成為這個帳號的帳本
+      // 雲端有資料：內容不同的本機紀錄先放一旁，讓使用者決定要不要併入
+      const keep = cloudIsEmpty ? local : [];
+      const missing = cloudIsEmpty ? [] : findMissingInCloud(local, cloudTxns);
+      const assets = cloudIsEmpty ? get().assets.filter((a) => !isDemoId(a.id)) : [];
+      const keepDemo = cloudIsEmpty && local.length === 0 && get().isDemo && !stash;
+      set({
+        ledgerOwner: userId,
+        unmergedLocal: missing,
+        ...(keepDemo
+          ? {}
+          : {
+              ...ledgerState([...(stash?.transactions ?? []), ...keep]),
+              assets: [...(stash?.assets ?? []), ...assets],
+              pendingDeletes: stash?.pendingDeletes ?? [],
+              pendingAssetDeletes: stash?.pendingAssetDeletes ?? [],
+              isDemo: false,
+            }),
+      });
+    }
+
+    if (get().replaceCloudOnSync) {
+      const s = get();
+      await apiClient.post('/backup/import', {
+        version: STORAGE_VERSION,
+        watchlist: s.watchlist,
+        transactions: [...s.transactions]
+          .reverse()
+          .filter((t) => !isDemoId(t.id))
+          .map((t) => ({ ...toCloudTransaction(t), createdAt: t.createdAt })),
+        assets: combineSnapshots(s.assets.filter((a) => !isDemoId(a.id))),
+        linePrefs: s.linePrefs,
+      });
+      set((cur) => ({
+        replaceCloudOnSync: false,
+        pendingDeletes: [],
+        pendingAssetDeletes: [],
+        // 雲端整份重建，舊的對應關係全部作廢，由下面的合併重新配對
+        transactions: cur.transactions.map((t) => ({ ...t, serverId: undefined, syncState: undefined })),
+        assets: cur.assets.map((a) => ({ ...a, serverId: undefined, syncState: undefined })),
+      }));
+    } else {
+      notice = await pushLocalChanges(set, get);
+    }
+
+    const res = await apiClient.get('/backup/export');
+    const cloud = res.data?.data;
+    if (!cloud) throw new Error('雲端回應格式不符');
+    const s = get();
+    const cloudTxns = Array.isArray(cloud.transactions) ? cloud.transactions : [];
+    const cloudAssets = Array.isArray(cloud.assets) ? cloud.assets : [];
+    const demoOnly = s.isDemo && cloudTxns.length === 0 && cloudAssets.length === 0;
+    set({
+      ...(demoOnly
+        ? {}
+        : {
+            ...ledgerState(mergeTransactions(s.transactions, cloudTxns, s.pendingDeletes)),
+            assets: mergeAssets(s.assets, cloudAssets, s.pendingAssetDeletes),
+            isDemo: false,
+          }),
+      ...(Array.isArray(cloud.watchlist) && cloud.watchlist.length > 0
+        ? { watchlist: cloud.watchlist }
+        : {}),
+      ...(cloud.linePrefs ? { linePrefs: cloud.linePrefs } : {}),
+      lastSyncError: notice,
+    });
+    return true;
+  } catch (err) {
+    const message = rejectionMessage(err) ?? '連不上雲端，異動保留在本機，稍後自動重試';
+    set({ lastSyncError: message });
+    console.warn('[Cloud sync]', err);
+    return false;
+  } finally {
+    set({ isSyncing: false });
+  }
+}
+
+/** 還沒安全存到雲端的筆數；未登入時為 0 */
+export function countUnsynced(
+  s: Pick<StockState, 'transactions' | 'assets' | 'pendingDeletes' | 'pendingAssetDeletes'>,
+): number {
+  return (
+    s.transactions.filter(needsUpload).length +
+    s.assets.filter(needsUpload).length +
+    s.pendingDeletes.length +
+    s.pendingAssetDeletes.length
+  );
+}
 
 /** 給匯出備份用 */
 export function buildBackupSnapshot(): BackupSnapshot {
@@ -992,5 +1118,8 @@ export function buildBackupSnapshot(): BackupSnapshot {
     rebalanceSettings: s.rebalanceSettings,
     baseCurrency: s.baseCurrency,
     fxRate: s.fxRate,
+    fxRates: s.fxRates,
+    fxMode: s.fxMode,
+    autoSnapshot: s.autoSnapshot,
   };
 }

@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, type ReactNode, type ComponentType } from 'r
 import { Route, Routes } from 'react-router-dom';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { RequireAuth } from '@/components/auth/RequireAuth';
+import { CLOUD_ENABLED } from '@/lib/cloud';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useAuthStore } from '@/store/useAuthStore';
 
@@ -9,7 +10,7 @@ import { useAuthStore } from '@/store/useAuthStore';
  * 具有自動重試與發布版本自癒機制的 lazy 載入器
  * 當用戶端因伺服器重新部署而遇到舊 hash 模組 404 時，自動重新整理頁面獲取最新 chunk 檔案
  */
-function lazyRetry<T extends ComponentType<any>>(
+function lazyRetry<T extends ComponentType>(
   factory: () => Promise<{ default: T }>,
   name: string,
 ) {
@@ -93,6 +94,10 @@ const Register = lazyRetry(
   () => import('@/pages/Register').then((m) => ({ default: m.Register })),
   'Register',
 );
+const CloudUnavailable = lazyRetry(
+  () => import('@/pages/CloudUnavailable').then((m) => ({ default: m.CloudUnavailable })),
+  'CloudUnavailable',
+);
 const NotFound = lazyRetry(
   () => import('@/pages/NotFound').then((m) => ({ default: m.NotFound })),
   'NotFound',
@@ -113,26 +118,18 @@ function LazyPage({ children }: { children: ReactNode }) {
 
 export default function App() {
   useEffect(() => {
-    void useAuthStore.getState().bootstrap();
+    if (CLOUD_ENABLED) void useAuthStore.getState().bootstrap();
   }, []);
 
   return (
     <Routes>
       <Route
         path="/login"
-        element={
-          <LazyPage>
-            <Login />
-          </LazyPage>
-        }
+        element={<LazyPage>{CLOUD_ENABLED ? <Login /> : <CloudUnavailable />}</LazyPage>}
       />
       <Route
         path="/register"
-        element={
-          <LazyPage>
-            <Register />
-          </LazyPage>
-        }
+        element={<LazyPage>{CLOUD_ENABLED ? <Register /> : <CloudUnavailable />}</LazyPage>}
       />
       <Route element={<AppLayout />}>
         <Route

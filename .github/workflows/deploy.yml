@@ -3,6 +3,9 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  # 每個工作日收盤後重新部署，讓除權息日程保持最新（UTC 10:30 = 台灣 18:30）
+  schedule:
+    - cron: '30 10 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -22,17 +25,25 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - run: npm ci
 
       - run: npm test
 
+      # 官方來源偶爾維護或擋海外連線，失敗時沿用 repo 裡的版本
+      - name: 更新台股清單與除權息
+        run: node scripts/update-tw-market.mjs
+        continue-on-error: true
+
       - name: Build
         env:
           VITE_BASE_PATH: /${{ github.event.repository.name }}/
           VITE_YAHOO_PROXY_URL: ${{ secrets.YAHOO_PROXY_URL }}
+          # Pages 只放前端；有後端時在 repo variables 設 API_BASE_URL，登入與同步就會出現
+          VITE_API_BASE_URL: ${{ vars.API_BASE_URL }}
+          VITE_CLOUD_ENABLED: ${{ vars.API_BASE_URL != '' }}
         run: npm run build
 
       - name: SPA fallback (copy index.html to 404.html)

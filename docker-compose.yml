@@ -1,5 +1,6 @@
-version: '3.8'
-
+# 密鑰與密碼一律由環境變數提供，缺少時 docker compose 會直接中止。
+# 變數說明見 server/.env.example；若設定寫在 server/.env，請以下列方式啟動：
+#   docker compose --env-file server/.env up -d
 services:
   postgres:
     image: postgres:15-alpine
@@ -7,10 +8,11 @@ services:
     restart: always
     environment:
       POSTGRES_USER: stocktify
-      POSTGRES_PASSWORD: stocktify_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?請設定 POSTGRES_PASSWORD（可用 openssl rand -hex 24 產生）}
       POSTGRES_DB: stocktify_db
     ports:
-      - "5432:5432"
+      # 只開放本機連線，不對外公開
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,7 +26,7 @@ services:
     container_name: stocktify-redis
     restart: always
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -45,13 +47,19 @@ services:
       NODE_ENV: production
       PORT: 8080
       HOST: 0.0.0.0
-      DATABASE_URL: postgresql://stocktify:stocktify_password@postgres:5432/stocktify_db
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      DATABASE_URL: postgresql://stocktify:${POSTGRES_PASSWORD:?請設定 POSTGRES_PASSWORD}@postgres:5432/stocktify_db
       REDIS_URL: redis://redis:6379
-      JWT_SECRET: stocktify_production_jwt_secret_key_2026
-      JWT_REFRESH_SECRET: stocktify_production_jwt_refresh_secret_key_2026
-      COOKIE_SECRET: stocktify_production_cookie_secret_key_2026
-      FRONTEND_URL: http://localhost:5173
-      CORS_ORIGINS: http://localhost:5173,http://localhost:4173
+      JWT_SECRET: ${JWT_SECRET:?請設定 JWT_SECRET（可用 openssl rand -hex 32 產生）}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?請設定 JWT_REFRESH_SECRET（可用 openssl rand -hex 32 產生）}
+      COOKIE_SECRET: ${COOKIE_SECRET:?請設定 COOKIE_SECRET（可用 openssl rand -hex 32 產生）}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:4173}
+      LINE_CHANNEL_ID: ${LINE_CHANNEL_ID:-}
+      LINE_CHANNEL_SECRET: ${LINE_CHANNEL_SECRET:-}
+      LINE_CHANNEL_ACCESS_TOKEN: ${LINE_CHANNEL_ACCESS_TOKEN:-}
+      LINE_MESSAGING_CHANNEL_SECRET: ${LINE_MESSAGING_CHANNEL_SECRET:-}
+      LINE_OAUTH_REDIRECT_URI: ${LINE_OAUTH_REDIRECT_URI:-http://localhost:8080/api/v1/line/oauth/callback}
     depends_on:
       postgres:
         condition: service_healthy

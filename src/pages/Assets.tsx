@@ -1,24 +1,22 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  Layers,
-  Plus,
-  Trash2,
-  Wallet,
-  TrendingUp,
-  AlertCircle,
-  Sparkles,
-} from 'lucide-react';
-import { useStockStore } from '@/store/useStockStore';
-import { useToast } from '@/lib/toast';
-import { formatCurrency, formatNumber } from '@/lib/format';
-import { cn } from '@/lib/cn';
+import { Plus, Trash2 } from 'lucide-react';
 import { LineAreaChart } from '@/components/charts/LineAreaChart';
-import { portfolioQueryOptions } from '@/lib/queries/portfolio';
+import { CurrencyToggle } from '@/components/ui/CurrencyToggle';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { ValuationNotice } from '@/components/ui/ValuationNotice';
+import { cn } from '@/lib/cn';
 import { todayISO } from '@/lib/date';
-import { convert, SUPPORTED_BASE_CURRENCIES, type BaseCurrency } from '@/lib/fx';
+import { changeColor, formatNumber, formatPercent, formatTotal } from '@/lib/format';
+import { useCurrency } from '@/lib/hooks/useCurrency';
+import { latestByCurrency, netWorthSeries } from '@/lib/netWorth';
+import { portfolioQueryOptions } from '@/lib/queries/portfolio';
+import { useToast } from '@/lib/toast';
+import { useStockStore } from '@/store/useStockStore';
 
-const CURRENCIES = ['TWD', 'USD', 'HKD', 'JPY', 'EUR'];
+const CURRENCIES = ['TWD', 'USD', 'HKD', 'JPY', 'EUR', 'GBP', 'CNY'];
+const PAGE = 20;
 
 interface Row {
   id: string;
@@ -28,30 +26,196 @@ interface Row {
   other: string;
 }
 
-function rowId(): string {
-  return Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
-}
-
 function newRow(currency = 'TWD'): Row {
-  return { id: rowId(), currency, cash: '', securities: '', other: '0' };
+  return { id: `${Date.now()}-${Math.random()}`, currency, cash: '', securities: '', other: '' };
 }
 
 export function Assets() {
   const toast = useToast();
+  const { baseCurrency, fxRates } = useCurrency();
+  const assets = useStockStore((s) => s.assets);
+  const autoSnapshot = useStockStore((s) => s.autoSnapshot);
+  const setAutoSnapshot = useStockStore((s) => s.setAutoSnapshot);
+  const removeAssetSnapshot = useStockStore((s) => s.removeAssetSnapshot);
+  const [limit, setLimit] = useState(PAGE);
+
+  const { points, missingCurrencies } = useMemo(
+    () => netWorthSeries(assets, baseCurrency, fxRates),
+    [assets, baseCurrency, fxRates],
+  );
+  const chartData = useMemo(
+    () => points.map((p) => ({ time: p.time, value: p.value })),
+    [points],
+  );
+  const sorted = useMemo(
+    () =>
+      [...assets].sort(
+        (a, b) => b.date.localeCompare(a.date) || a.currency.localeCompare(b.currency),
+      ),
+    [assets],
+  );
+
+  const first = points[0];
+  const latest = points[points.length - 1];
+  const change = latest && first ? latest.value - first.value : 0;
+
+  return (
+    <div className="space-y-5 sm:space-y-6">
+      <PageHeader title="淨值" hint="現金、證券與其他資產加起來，隨時間怎麼變化。">
+        <CurrencyToggle className="md:hidden" />
+        <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600 dark:text-zinc-300">
+          <input
+            type="checkbox"
+            className="h-4 w-4 accent-brand"
+            checked={autoSnapshot}
+            onChange={(e) => setAutoSnapshot(e.target.checked)}
+          />
+          每天自動記錄一次
+        </label>
+      </PageHeader>
+
+      {latest ? (
+        <>
+          <ValuationNotice failedSymbols={[]} missingCurrencies={missingCurrencies} />
+          <section className="card">
+            <div className="grid gap-6 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+              <div>
+                <h2 className="text-sm text-slate-500 dark:text-zinc-400">
+                  {latest.time} 的淨值
+                </h2>
+                <p className="num mt-1 font-num text-3xl font-semibold text-slate-900 dark:text-zinc-100">
+                  {formatTotal(latest.value, baseCurrency)}
+                </p>
+                {points.length > 1 && (
+                  <p className={cn('num mt-2 font-num text-sm font-semibold', changeColor(change))}>
+                    {formatTotal(change, baseCurrency, true)}
+                    {first.value > 0 && `（${formatPercent((change / first.value) * 100)}）`}
+                    <span className="ml-1.5 inline-block font-normal text-slate-500 dark:text-zinc-400">
+                      從 {first.time} 起
+                    </span>
+                  </p>
+                )}
+                <dl className="mt-6 divide-y divide-slate-100 text-sm dark:divide-zinc-800">
+                  {(
+                    [
+                      ['現金', latest.cash],
+                      ['證券', latest.securities],
+                      ['其他', latest.other],
+                    ] as const
+                  ).map(([label, value]) => (
+                    <div key={label} className="flex items-baseline justify-between gap-4 py-2.5">
+                      <dt className="text-slate-500 dark:text-zinc-400">{label}</dt>
+                      <dd className="num font-num font-semibold text-slate-900 dark:text-zinc-100">
+                        {formatTotal(value, baseCurrency)}
+                        <span className="ml-2 inline-block w-12 text-right text-xs font-normal text-slate-500 dark:text-zinc-400">
+                          {latest.value > 0 ? `${((value / latest.value) * 100).toFixed(1)}%` : '—'}
+                        </span>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+              {points.length > 1 ? (
+                <LineAreaChart data={chartData} height={280} />
+              ) : (
+                <p className="flex items-center justify-center rounded-xl bg-slate-50 p-8 text-center text-sm text-slate-500 dark:bg-white/[0.03] dark:text-zinc-400">
+                  再記錄一次，就會開始畫出走勢。
+                </p>
+              )}
+            </div>
+          </section>
+        </>
+      ) : (
+        <EmptyState title="還沒有淨值紀錄">
+          在下方填入今天的現金與證券金額。有持股的話，之後每天第一次開啟時會自動補上一筆。
+        </EmptyState>
+      )}
+
+      <SnapshotForm />
+
+      {sorted.length > 0 && (
+        <section className="card overflow-hidden">
+          <div className="card-header pb-3">
+            <div>
+              <h2 className="section-title">紀錄</h2>
+              <p className="section-hint">金額為原幣，共 {sorted.length} 筆</p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>幣別</th>
+                  <th className="text-right">現金</th>
+                  <th className="text-right">證券</th>
+                  <th className="text-right">其他</th>
+                  <th className="text-right">合計</th>
+                  <th>備註</th>
+                  <th>
+                    <span className="sr-only">操作</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.slice(0, limit).map((a) => (
+                  <tr key={a.id}>
+                    <td className="num">{a.date}</td>
+                    <td className="font-semibold text-slate-900 dark:text-zinc-100">{a.currency}</td>
+                    <td className="num text-right">{formatNumber(a.cash)}</td>
+                    <td className="num text-right">{formatNumber(a.securities)}</td>
+                    <td className="num text-right">{formatNumber(a.other)}</td>
+                    <td className="num text-right font-semibold text-slate-900 dark:text-zinc-100">
+                      {formatNumber(a.cash + a.securities + a.other)}
+                    </td>
+                    <td className="max-w-[16rem] truncate text-slate-500 dark:text-zinc-400">
+                      {a.note}
+                    </td>
+                    <td className="text-right">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await removeAssetSnapshot(a.id);
+                          toast.info('已刪除這筆紀錄');
+                        }}
+                        className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-down dark:hover:bg-white/10"
+                        aria-label={`刪除 ${a.date} ${a.currency} 紀錄`}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {sorted.length > limit && (
+            <div className="border-t border-slate-100 p-3 text-center dark:border-zinc-800">
+              <button type="button" className="btn" onClick={() => setLimit((n) => n + PAGE * 2)}>
+                顯示更早的紀錄
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function SnapshotForm() {
+  const toast = useToast();
   const assets = useStockStore((s) => s.assets);
   const holdings = useStockStore((s) => s.holdings);
   const addAssetSnapshot = useStockStore((s) => s.addAssetSnapshot);
-  const removeAssetSnapshot = useStockStore((s) => s.removeAssetSnapshot);
-
-  const [date, setDate] = useState(todayISO());
-  const [rows, setRows] = useState<Row[]>([newRow('TWD')]);
-  const [note, setNote] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [baseCurrency, setBaseCurrency] = useState<BaseCurrency>('TWD');
-
   const { data: portfolio } = useQuery(portfolioQueryOptions(holdings));
 
-  const securitiesByCurrency = useMemo(() => {
+  const [date, setDate] = useState(todayISO());
+  const [rows, setRows] = useState<Row[]>(() => [newRow()]);
+  const [note, setNote] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  const latest = useMemo(() => latestByCurrency(assets), [assets]);
+  const securities = useMemo(() => {
     const m = new Map<string, number>();
     for (const p of portfolio?.holdings ?? []) {
       m.set(p.currency, (m.get(p.currency) ?? 0) + p.marketValue);
@@ -60,445 +224,167 @@ export function Assets() {
   }, [portfolio]);
 
   function updateRow(id: string, patch: Partial<Row>) {
-    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   }
 
-  function addRow() {
-    const used = new Set(rows.map((r) => r.currency));
-    const next = CURRENCIES.find((c) => !used.has(c)) ?? 'USD';
-    setRows((rs) => [...rs, newRow(next)]);
-  }
-
-  function removeRow(id: string) {
-    setRows((rs) => (rs.length === 1 ? rs : rs.filter((r) => r.id !== id)));
-  }
-
-  function fillSecurities(row: Row) {
-    const v = securitiesByCurrency.get(row.currency);
-    if (v != null) updateRow(row.id, { securities: String(Math.round(v * 100) / 100) });
+  /** 證券帶入目前市值，現金與其他帶入上次紀錄 */
+  function prefill() {
+    const currencies = [...new Set([...securities.keys(), ...latest.keys()])];
+    if (currencies.length === 0) return;
+    setRows(
+      currencies.map((currency) => {
+        const prev = latest.get(currency);
+        const value = securities.get(currency) ?? prev?.securities ?? 0;
+        return {
+          ...newRow(currency),
+          cash: String(prev?.cash ?? 0),
+          securities: String(Math.round(value * 100) / 100),
+          other: String(prev?.other ?? 0),
+        };
+      }),
+    );
   }
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-
-    const parsed: Array<{
-      currency: string;
-      cash: number;
-      securities: number;
-      other: number;
-    }> = [];
+    const used = new Set<string>();
+    const parsed: { currency: string; cash: number; securities: number; other: number }[] = [];
     for (const r of rows) {
-      const c = Number(r.cash);
-      const s = Number(r.securities);
-      const o = Number(r.other) || 0;
-      if (!Number.isFinite(c) || c < 0) return setError(`${r.currency} 現金需為非負數`);
-      if (!Number.isFinite(s) || s < 0) return setError(`${r.currency} 證券市值需為非負數`);
-      if (c + s + o === 0) continue;
-      parsed.push({ currency: r.currency, cash: c, securities: s, other: o });
+      if (used.has(r.currency)) return setError(`${r.currency} 填了兩次，請合併成一列`);
+      used.add(r.currency);
+      const values = [r.cash, r.securities, r.other].map((v) =>
+        Number(v.replace(/,/g, '').trim() || 0),
+      );
+      if (values.some((v) => !Number.isFinite(v))) return setError(`${r.currency} 的金額要填數字`);
+      if (values[1] < 0) return setError(`${r.currency} 的證券市值不能是負數`);
+      const [cash, sec, other] = values;
+      const blank = !r.cash.trim() && !r.securities.trim() && !r.other.trim();
+      // 全部歸零也要能記錄，否則某個幣別清空後會一直沿用舊金額
+      if (blank || (cash + sec + other === 0 && !latest.has(r.currency))) continue;
+      parsed.push({ currency: r.currency, cash, securities: sec, other });
     }
-    if (parsed.length === 0) return setError('至少需填入一個幣別的金額');
-
-    for (const p of parsed) {
-      await addAssetSnapshot({ date, note, ...p });
-    }
-
-    setRows([newRow('TWD')]);
+    if (parsed.length === 0) return setError('至少填一個幣別的金額');
+    for (const p of parsed) await addAssetSnapshot({ date, note, ...p });
+    toast.success('已記錄淨值');
+    setRows([newRow()]);
     setNote('');
   }
 
-  const grouped = useMemo(() => {
-    const m = new Map<string, typeof assets>();
-    for (const a of assets) {
-      const list = m.get(a.currency) ?? [];
-      list.push(a);
-      m.set(a.currency, list);
-    }
-    for (const list of m.values()) {
-      list.sort((x, y) => x.date.localeCompare(y.date));
-    }
-    return Array.from(m.entries());
-  }, [assets]);
-
-  const primary = grouped[0];
-  const chartData = useMemo(() => {
-    if (!primary) return [];
-    return primary[1].map((a) => ({
-      time: a.date,
-      value: a.cash + a.securities + a.other,
-    }));
-  }, [primary]);
-
-  const { combinedSeries, unsupportedCurrencies } = useMemo(() => {
-    if (assets.length === 0 || grouped.length <= 1) {
-      return { combinedSeries: [], unsupportedCurrencies: [] as string[] };
-    }
-    const byDate = new Map<string, number>();
-    const unsupported = new Set<string>();
-    for (const a of assets) {
-      const total = a.cash + a.securities + a.other;
-      const inBase = convert(total, a.currency, baseCurrency);
-      if (inBase == null) {
-        unsupported.add(a.currency);
-        continue;
-      }
-      byDate.set(a.date, (byDate.get(a.date) ?? 0) + inBase);
-    }
-    const series = Array.from(byDate.entries())
-      .sort((x, y) => x[0].localeCompare(y[0]))
-      .map(([time, value]) => ({ time, value: Math.round(value * 100) / 100 }));
-    return { combinedSeries: series, unsupportedCurrencies: Array.from(unsupported) };
-  }, [assets, grouped.length, baseCurrency]);
-
-  const latest = primary ? primary[1][primary[1].length - 1] : undefined;
-  const first = primary ? primary[1][0] : undefined;
-  const change =
-    latest && first
-      ? latest.cash + latest.securities + latest.other - (first.cash + first.securities + first.other)
-      : 0;
-
-  const combinedLatest = combinedSeries[combinedSeries.length - 1]?.value ?? 0;
-  const combinedFirst = combinedSeries[0]?.value ?? 0;
-  const combinedChange = combinedLatest - combinedFirst;
-
-  const spanDays =
-    latest && first
-      ? Math.round(
-          (new Date(latest.date).getTime() - new Date(first.date).getTime()) /
-            (1000 * 60 * 60 * 24),
-        )
-      : 0;
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-ink dark:text-zinc-100 flex items-center gap-2.5">
-          <Layers className="h-6 w-6 text-brand" />
-          淨值快照與總資產趨勢
-        </h1>
-        <p className="mt-1 text-sm text-ink-mute dark:text-zinc-400">
-          定期記錄現金存款、證券市值與其他資產，繪製個人的長期淨值成長曲線。
-        </p>
+    <form onSubmit={onSubmit} className="card">
+      <div className="card-header">
+        <div>
+          <h2 className="section-title">記錄一筆</h2>
+          <p className="section-hint">同一天同幣別只保留最新的一筆；負債可在「其他」填負數</p>
+        </div>
+        <button
+          type="button"
+          className="btn"
+          onClick={prefill}
+          disabled={securities.size + latest.size === 0}
+        >
+          帶入目前持股與上次金額
+        </button>
       </div>
-
-      {/* Input Snapshot Card */}
-      <form onSubmit={onSubmit} className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="section-title">新增資產快照</h2>
-            <p className="section-hint">支援多幣別分開記錄；可一鍵帶入目前證券部位現值</p>
+      <div className="card-body space-y-3">
+        {rows.map((r) => (
+          <div
+            key={r.id}
+            className="grid grid-cols-2 gap-3 sm:grid-cols-[6.5rem_repeat(3,minmax(0,1fr))_auto] sm:items-end"
+          >
+            <Field label="幣別">
+              <select
+                value={r.currency}
+                onChange={(e) => updateRow(r.id, { currency: e.target.value })}
+                className="input"
+              >
+                {CURRENCIES.map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+            </Field>
+            {(
+              [
+                ['cash', '現金'],
+                ['securities', '證券'],
+                ['other', '其他'],
+              ] as const
+            ).map(([key, label]) => (
+              <Field key={key} label={label}>
+                <input
+                  value={r[key]}
+                  onChange={(e) => updateRow(r.id, { [key]: e.target.value })}
+                  inputMode="decimal"
+                  placeholder="0"
+                  className="input num font-num"
+                />
+              </Field>
+            ))}
+            <button
+              type="button"
+              onClick={() => setRows((prev) => prev.filter((x) => x.id !== r.id))}
+              className={cn('btn-icon', rows.length === 1 && 'hidden')}
+              aria-label={`移除 ${r.currency} 這一列`}
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-ink-mute dark:text-zinc-400">快照日期：</span>
+        ))}
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]">
+          <Field label="日期">
             <input
               type="date"
               value={date}
+              max={todayISO()}
               onChange={(e) => setDate(e.target.value)}
-              className="input w-auto font-mono text-xs py-1.5"
+              className="input num font-num"
+              required
             />
-          </div>
+          </Field>
+          <Field label="備註">
+            <input
+              value={note}
+              maxLength={500}
+              onChange={(e) => setNote(e.target.value)}
+              className="input"
+            />
+          </Field>
         </div>
-
-        <div className="card-body space-y-4">
-          <div className="space-y-3">
-            {rows.map((r) => {
-              const suggestion = securitiesByCurrency.get(r.currency);
-              const suggestionFilled =
-                suggestion != null && Math.abs(Number(r.securities) - suggestion) < 0.01;
-              return (
-                <div key={r.id} className="grid grid-cols-1 gap-3 sm:grid-cols-5 md:grid-cols-12">
-                  <select
-                    value={r.currency}
-                    onChange={(e) => updateRow(r.id, { currency: e.target.value })}
-                    className="input sm:col-span-2 md:col-span-2 font-semibold"
-                  >
-                    {CURRENCIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    value={r.cash}
-                    onChange={(e) => updateRow(r.id, { cash: e.target.value })}
-                    inputMode="decimal"
-                    placeholder="現金存款"
-                    className="input num font-mono sm:col-span-3 md:col-span-3"
-                  />
-                  <div className="relative sm:col-span-3 md:col-span-4">
-                    <input
-                      value={r.securities}
-                      onChange={(e) => updateRow(r.id, { securities: e.target.value })}
-                      inputMode="decimal"
-                      placeholder="證券市值"
-                      className={cn('input num font-mono', suggestion != null && 'pr-24')}
-                    />
-                    {suggestion != null && !suggestionFilled && (
-                      <button
-                        type="button"
-                        onClick={() => fillSecurities(r)}
-                        title={`帶入目前持股 ${formatNumber(suggestion)} ${r.currency}`}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-md bg-brand-soft px-2 py-1 text-[11px] font-semibold text-brand transition hover:bg-brand/15 dark:bg-brand/20"
-                      >
-                        帶入持股
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    value={r.other}
-                    onChange={(e) => updateRow(r.id, { other: e.target.value })}
-                    inputMode="decimal"
-                    placeholder="其他資產"
-                    className="input num font-mono sm:col-span-2 md:col-span-2"
-                  />
-                  <div className="flex items-center sm:col-span-1 md:col-span-1">
-                    <button
-                      type="button"
-                      onClick={() => removeRow(r.id)}
-                      disabled={rows.length === 1}
-                      className="btn p-2.5 text-ink-mute dark:text-zinc-400 hover:text-down disabled:opacity-30"
-                      title="移除此幣別列"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <button
-              type="button"
-              onClick={addRow}
-              disabled={rows.length >= CURRENCIES.length}
-              className="btn text-xs py-2 px-3 flex items-center gap-1.5 disabled:opacity-40"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新增其他幣別</span>
-            </button>
-            <button type="submit" className="btn btn-primary text-xs py-2 px-4 shadow-sm font-semibold">
-              儲存此快照
-            </button>
-          </div>
-
-          <input
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="快照備註說明（例如：季度結算、年終獎金入帳、定期平衡）"
-            className="input text-xs py-2"
-          />
-          {error && (
-            <div className="flex items-center gap-2 rounded-lg border border-rose-300/40 bg-rose-50/80 px-3.5 py-2 text-xs text-rose-700 dark:border-rose-500/20 dark:bg-rose-950/20 dark:text-rose-300">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
+        {error && (
+          <p role="alert" className="text-sm font-semibold text-down">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap justify-between gap-2 pt-1">
+          <button
+            type="button"
+            className="btn"
+            disabled={rows.length >= CURRENCIES.length}
+            onClick={() =>
+              setRows((prev) => [
+                ...prev,
+                newRow(CURRENCIES.find((c) => !prev.some((r) => r.currency === c))),
+              ])
+            }
+          >
+            <Plus className="h-4 w-4" />
+            加一個幣別
+          </button>
+          <button type="submit" className="btn btn-primary">
+            儲存
+          </button>
         </div>
-      </form>
+      </div>
+    </form>
+  );
+}
 
-      {primary ? (
-        <>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="card p-5 min-w-0">
-              <span className="label-caps flex items-center gap-1.5 truncate">
-                <Wallet className="h-3.5 w-3.5 text-brand" />
-                最新快照淨值
-              </span>
-              <p
-                className="mt-2 font-mono text-xl sm:text-2xl font-bold truncate tracking-tight text-ink dark:text-zinc-100 num"
-                title={latest ? formatCurrency(latest.cash + latest.securities + latest.other, latest.currency) : undefined}
-              >
-                {latest
-                  ? formatCurrency(latest.cash + latest.securities + latest.other, latest.currency)
-                  : '—'}
-              </p>
-              <p className="mt-1 text-xs text-ink-mute dark:text-zinc-400 truncate">
-                記錄日期：{latest?.date ?? '—'}
-              </p>
-            </div>
-
-            <div className="card p-5 min-w-0">
-              <span className="label-caps flex items-center gap-1.5 truncate">
-                <TrendingUp className="h-3.5 w-3.5 text-brand" />
-                歷史期間淨資產變化
-              </span>
-              <p
-                className={cn(
-                  'mt-2 font-mono text-xl sm:text-2xl font-bold truncate tracking-tight num',
-                  change >= 0 ? 'text-up' : 'text-down',
-                )}
-                title={`${change >= 0 ? '+' : ''}${formatNumber(change)}`}
-              >
-                {change >= 0 ? '+' : ''}
-                {formatNumber(change)}
-              </p>
-              <p className="mt-1 text-xs text-ink-mute dark:text-zinc-400 truncate">
-                {first?.date} → {latest?.date}
-                {spanDays > 0 && (
-                  <span className="ml-1.5 text-ink-faint dark:text-zinc-500">· 跨越 {spanDays} 天</span>
-                )}
-              </p>
-            </div>
-          </div>
-
-          <section className="card">
-            <div className="card-header">
-              <div>
-                <h2 className="section-title">淨值成長趨勢線 · {primary[0]}</h2>
-                <p className="section-hint">總淨值走勢（現金 + 證券市值 + 其他資產）</p>
-              </div>
-            </div>
-            <div className="card-body">
-              <LineAreaChart data={chartData} />
-            </div>
-          </section>
-
-          {combinedSeries.length > 0 && (
-            <section className="card">
-              <div className="card-header flex-wrap gap-3">
-                <div>
-                  <h2 className="section-title">全幣別合計趨勢（折算 {baseCurrency}）</h2>
-                  <p className="section-hint">
-                    依即時匯率換算各幣別並疊加總額
-                  </p>
-                </div>
-                <div className="inline-flex rounded-lg border border-black/10 bg-white/70 p-0.5 text-xs dark:border-white/10 dark:bg-zinc-800/70">
-                  {SUPPORTED_BASE_CURRENCIES.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setBaseCurrency(c)}
-                      className={cn(
-                        'rounded-md px-3 py-1 font-semibold transition',
-                        baseCurrency === c
-                          ? 'bg-brand text-white shadow-xs'
-                          : 'text-ink-soft hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/5',
-                      )}
-                    >
-                      {c}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="card-body space-y-3">
-                <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1">
-                  <span className="font-mono text-2xl font-bold text-ink dark:text-zinc-100 num">
-                    {formatCurrency(combinedLatest, baseCurrency)}
-                  </span>
-                  <span
-                    className={cn(
-                      'font-mono text-sm font-semibold num',
-                      combinedChange >= 0 ? 'text-up' : 'text-down',
-                    )}
-                  >
-                    期間變動 {combinedChange >= 0 ? '+' : ''}
-                    {formatNumber(combinedChange)} {baseCurrency}
-                  </span>
-                </div>
-                {unsupportedCurrencies.length > 0 && (
-                  <p className="text-xs text-amber-700 dark:text-amber-300">
-                    ⚠ 下列幣別暫無即時匯率對應：
-                    <span className="ml-1 font-mono font-bold">
-                      {unsupportedCurrencies.join('、')}
-                    </span>
-                  </p>
-                )}
-                <LineAreaChart data={combinedSeries} />
-              </div>
-            </section>
-          )}
-
-          {/* Historical Table */}
-          <div className="card overflow-hidden">
-            <div className="card-header">
-              <div>
-                <h3 className="section-title">歷史快照明細</h3>
-                <p className="section-hint">依時間倒序排列</p>
-              </div>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-black/5 dark:divide-white/10 text-sm">
-                <thead>
-                  <tr className="bg-black/[0.02] dark:bg-white/[0.02] text-xs uppercase tracking-[0.12em] text-ink-mute dark:text-zinc-400 font-bold">
-                    <th className="px-5 py-3.5 text-left">快照日期</th>
-                    <th className="px-5 py-3.5 text-left">幣別</th>
-                    <th className="px-5 py-3.5 text-right">現金存款</th>
-                    <th className="px-5 py-3.5 text-right">證券市值</th>
-                    <th className="px-5 py-3.5 text-right">其他資產</th>
-                    <th className="px-5 py-3.5 text-right">合計總淨值</th>
-                    <th className="px-5 py-3.5 text-left">備註說明</th>
-                    <th className="px-5 py-3.5 text-center">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-black/5 dark:divide-white/5">
-                  {assets
-                    .slice()
-                    .sort((a, b) => b.date.localeCompare(a.date))
-                    .map((a) => {
-                      const total = a.cash + a.securities + a.other;
-                      return (
-                        <tr key={a.id} className="text-ink-soft dark:text-zinc-300 transition hover:bg-black/[0.02] dark:hover:bg-white/5">
-                          <td className="whitespace-nowrap px-5 py-3.5 font-mono text-xs num">
-                            {a.date}
-                          </td>
-                          <td className="px-5 py-3.5 font-semibold text-ink dark:text-zinc-100">
-                            {a.currency}
-                          </td>
-                          <td className="px-5 py-3.5 text-right font-mono num">
-                            {formatNumber(a.cash)}
-                          </td>
-                          <td className="px-5 py-3.5 text-right font-mono num">
-                            {formatNumber(a.securities)}
-                          </td>
-                          <td className="px-5 py-3.5 text-right font-mono num">
-                            {formatNumber(a.other)}
-                          </td>
-                          <td className="px-5 py-3.5 text-right font-mono font-bold text-ink dark:text-zinc-100 num">
-                            {formatNumber(total)}
-                          </td>
-                          <td className="px-5 py-3.5 text-xs text-ink-mute dark:text-zinc-400">
-                            {a.note || '—'}
-                          </td>
-                          <td className="px-5 py-3.5 text-center">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                await removeAssetSnapshot(a.id);
-                                toast.info('已刪除快照紀錄');
-                              }}
-                              className="rounded-lg p-1 text-ink-mute dark:text-zinc-400 transition hover:bg-black/5 hover:text-down dark:hover:bg-white/10"
-                              title="刪除此快照"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </>
-      ) : (
-        <div className="card card-body py-14 text-center text-sm text-ink-mute dark:text-zinc-500">
-          <p>尚未記錄任何資產快照。填入今天的現金與證券市值即可開始追蹤淨值成長曲線。</p>
-          <div className="mt-3 flex justify-center">
-            <button
-              type="button"
-              onClick={() => {
-                useStockStore.getState().loadDemoData();
-                toast.success('已載入示範淨值快照與持倉！');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-brand/40 bg-brand/5 px-3 py-1.5 text-xs font-semibold text-brand hover:bg-brand/10 dark:bg-brand/10"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>載入示範快照數據 (Demo)</span>
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block min-w-0">
+      <span className="mb-1 block text-xs text-slate-500 dark:text-zinc-400">{label}</span>
+      {children}
+    </label>
   );
 }

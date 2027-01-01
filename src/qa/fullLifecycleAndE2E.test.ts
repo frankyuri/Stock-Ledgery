@@ -35,30 +35,31 @@ describe('QA Full Lifecycle: Personal Assets & Guest Experience', () => {
     expect(state.holdings.length).toBeGreaterThan(0);
     expect(state.assets.length).toBe(4);
 
-    // Verify holdings for demo snapshot:
-    // AAPL: Buy 40 @ 175.5 (fee 2) -> (40*175.5 + 2)/40 = 175.55
-    // AAPL: Buy 10 @ 210 (fee 2) -> (40*175.55 + 10*210 + 2)/50 = 182.48
-    // AAPL: Sell 10 @ 232 (fee 2) -> Remaining: 40 shares, cost basis preserved @ 182.48
+    // AAPL：40 @183.86 + 10 @223.96，各含手續費 2 → (7356.4 + 2241.6) / 50 = 191.96；賣 10 股不影響均價
     const aapl = state.holdings.find((h) => h.symbol === 'AAPL');
     expect(aapl).toBeDefined();
     expect(aapl?.shares).toBe(40);
-    expect(aapl?.avgCost).toBeCloseTo(182.48, 1);
+    expect(aapl?.avgCost).toBeCloseTo(191.96, 2);
 
-    // Verify 2330.TW: Buy 1000 @ 880 (fee 20) -> (1000*880 + 20)/1000 = 880.02
+    // 2330.TW：1000 @835，手續費 714 → 835.714
     const tsmc = state.holdings.find((h) => h.symbol === '2330.TW');
     expect(tsmc).toBeDefined();
     expect(tsmc?.shares).toBe(1000);
-    expect(tsmc?.avgCost).toBeCloseTo(880.02, 1);
+    expect(tsmc?.avgCost).toBeCloseTo(835.714, 3);
 
-    // Verify 0050.TW: Buy 2000 @ 165
+    // 0050.TW：2000 股，1 拆 4 後為 8000 股
     const etf0050 = state.holdings.find((h) => h.symbol === '0050.TW');
     expect(etf0050).toBeDefined();
-    expect(etf0050?.shares).toBe(2000);
+    expect(etf0050?.shares).toBe(8000);
+    expect(etf0050?.avgCost).toBeCloseTo((2000 * 168.4 + 288) / 8000, 4);
 
-    // Realized gain on the sell of AAPL: (232 - 182.48) * 10 - 2 = 493.2
+    // NVDA：3 股，1 拆 10 後為 30 股
+    expect(state.holdings.find((h) => h.symbol === 'NVDA')?.shares).toBe(30);
+
+    // AAPL 賣出：(220.69 − 191.96) × 10 − 2 = 285.3
     const sellTx = state.transactions.find((t) => t.type === 'SELL');
     expect(sellTx).toBeDefined();
-    expect(sellTx?.realizedGainLoss).toBeGreaterThan(490);
+    expect(sellTx?.realizedGainLoss).toBeCloseTo(285.3, 2);
   });
 
   it('3. Manual Guest Operations: Prevents overselling & accurately handles round trips', async () => {
@@ -90,7 +91,7 @@ describe('QA Full Lifecycle: Personal Assets & Guest Experience', () => {
       tradedAt: '2026-01-15',
     });
     expect(oversellRes.ok).toBe(false);
-    expect((oversellRes as any).error).toContain('超過持有');
+    expect(oversellRes).toMatchObject({ error: expect.stringContaining('超過當時持有的 50 股') });
 
     // Sell exactly 20 shares @ 250 -> Should succeed with realized gain!
     const sellRes = await store.addTransaction({

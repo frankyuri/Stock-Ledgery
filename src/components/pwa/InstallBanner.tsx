@@ -35,9 +35,9 @@ export function InstallBanner() {
   return (
     <>
       {!dismissed && !isInstalled && (
-        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-blue-200/80 bg-gradient-to-r from-blue-50/90 via-indigo-50/70 to-blue-50/90 p-3 sm:px-4 shadow-xs dark:border-blue-900/50 dark:from-blue-950/40 dark:via-indigo-950/30 dark:to-blue-950/40">
+        <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl bg-white p-3 dark:bg-zinc-900 md:hidden">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand/10 text-brand">
               <Smartphone className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -57,7 +57,7 @@ export function InstallBanner() {
             <button
               type="button"
               onClick={triggerInstall}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-500 active:scale-95 transition"
+              className="btn px-3"
             >
               <span>加入桌面</span>
               <ArrowUpRight className="h-3.5 w-3.5" />
@@ -65,7 +65,7 @@ export function InstallBanner() {
             <button
               type="button"
               onClick={handleDismiss}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-200/60 dark:hover:bg-zinc-800 dark:text-zinc-500"
+              className="btn-icon h-8 w-8"
               aria-label="關閉提示"
             >
               <X className="h-4 w-4" />

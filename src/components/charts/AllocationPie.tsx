@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { cn } from '@/lib/cn';
-import { formatNumber } from '@/lib/format';
+import { CATEGORICAL, OTHER_COLOR } from '@/lib/chartTheme';
+import { formatNumber, formatTotal } from '@/lib/format';
+import { useTheme } from '@/lib/theme';
 
 export interface PieSlice {
   key: string;
@@ -16,40 +18,30 @@ interface Props {
   maxLegend?: number;
 }
 
-const PALETTE = [
-  '#2563eb', // Royal Blue
-  '#16a34a', // Emerald
-  '#d97706', // Amber
-  '#7c3aed', // Violet
-  '#0891b2', // Cyan
-  '#e11d48', // Rose
-  '#4f46e5', // Indigo
-  '#059669', // Teal
-  '#ea580c', // Orange
-  '#475569', // Slate
-];
-
 export function AllocationPie({
   data,
   size = 200,
-  thickness = 32,
+  thickness = 26,
   currency,
   maxLegend = 8,
 }: Props) {
   const [hover, setHover] = useState<string | null>(null);
+  const mode = useTheme().theme === 'dark' ? 'dark' : 'light';
+  const show = (v: number) => (currency ? formatTotal(v, currency) : formatNumber(v));
 
   const { slices, total } = useMemo(() => {
     const filtered = data.filter((d) => d.value > 0);
     const sorted = [...filtered].sort((a, b) => b.value - a.value);
-    const top = sorted.slice(0, maxLegend - 1);
-    const rest = sorted.slice(maxLegend - 1);
+    const fits = sorted.length <= maxLegend - 1;
+    const top = fits ? sorted : sorted.slice(0, maxLegend - 1);
+    const rest = fits ? [] : sorted.slice(maxLegend - 1);
     const final =
       rest.length > 0
         ? [
             ...top,
             {
               key: '__other__',
-              label: `其他 ${rest.length} 項`,
+              label: `其他 ${rest.length} 檔`,
               value: rest.reduce((s, x) => s + x.value, 0),
             },
           ]
@@ -79,7 +71,7 @@ export function AllocationPie({
     cursor = end;
     return {
       ...s,
-      color: PALETTE[i % PALETTE.length],
+      color: s.key === '__other__' ? OTHER_COLOR[mode] : CATEGORICAL[mode][i],
       d: arcPath(cx, cy, outerR, innerR, start, end),
       frac,
     };
@@ -88,7 +80,7 @@ export function AllocationPie({
   const hovered = paths.find((p) => p.key === hover) ?? null;
 
   return (
-    <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-start sm:gap-6 min-w-0">
+    <div className="flex min-w-0 flex-wrap items-start justify-center gap-x-6 gap-y-4">
       <div className="relative shrink-0" style={{ width: size, height: size }}>
         <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size}>
           {paths.length === 1 ? (
@@ -109,37 +101,38 @@ export function AllocationPie({
                 key={p.key}
                 d={p.d}
                 fill={p.color}
-                opacity={hover && hover !== p.key ? 0.35 : 1}
+                className="stroke-white transition-opacity dark:stroke-zinc-900"
+                strokeWidth={2}
+                opacity={hover && hover !== p.key ? 0.3 : 1}
                 onMouseEnter={() => setHover(p.key)}
                 onMouseLeave={() => setHover(null)}
-                className="transition-opacity"
-                style={{ cursor: 'pointer' }}
+
               />
             ))
           )}
         </svg>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-2 text-center">
           <p
-            className="max-w-[120px] truncate text-[11px] font-semibold uppercase tracking-wider text-ink-mute dark:text-zinc-400"
+            className="max-w-[120px] truncate text-xs text-slate-500 dark:text-zinc-400"
             title={hovered ? hovered.label : '總計'}
           >
             {hovered ? hovered.label : '總計'}
           </p>
           <p
-            className="mt-0.5 max-w-[120px] truncate font-mono text-base sm:text-lg font-bold tracking-tight text-ink dark:text-zinc-100 num"
-            title={formatNumber(hovered ? hovered.value : total)}
+            className="mt-0.5 whitespace-nowrap font-num text-sm font-bold tracking-tight text-ink dark:text-zinc-100 num"
+            title={show(hovered ? hovered.value : total)}
           >
-            {formatNumber(hovered ? hovered.value : total)}
+            {show(hovered ? hovered.value : total)}
           </p>
           <p className="text-[11px] font-medium text-ink-mute dark:text-zinc-400">
             {hovered
               ? `${(hovered.frac * 100).toFixed(1)}%`
-              : currency ?? ''}
+              : ''}
           </p>
         </div>
       </div>
 
-      <ul className="w-full min-w-0 flex-1 space-y-1.5 text-xs sm:text-sm">
+      <ul className="min-w-0 flex-1 basis-40 space-y-1 text-sm sm:space-y-1.5">
         {paths.map((p) => (
           <li
             key={p.key}
@@ -151,19 +144,21 @@ export function AllocationPie({
             )}
           >
             <span
-              className="h-2.5 w-2.5 shrink-0 rounded-full"
+              className="h-3 w-1 shrink-0"
               style={{ backgroundColor: p.color }}
             />
-            <span
-              className="min-w-0 flex-1 truncate font-medium text-ink-soft dark:text-zinc-300"
-              title={p.label}
-            >
-              {p.label}
+            <span className="min-w-0 flex-1">
+              <span
+                className="block truncate font-medium text-ink-soft dark:text-zinc-300"
+                title={p.label}
+              >
+                {p.label}
+              </span>
+              <span className="num block whitespace-nowrap font-num text-xs text-ink-mute dark:text-zinc-400">
+                {show(p.value)}
+              </span>
             </span>
-            <span className="font-mono text-xs sm:text-sm font-semibold num text-ink dark:text-zinc-100 shrink-0">
-              {formatNumber(p.value)}
-            </span>
-            <span className="w-12 sm:w-14 text-right font-mono text-xs text-ink-mute dark:text-zinc-400 num shrink-0">
+            <span className="num shrink-0 font-num text-sm font-semibold text-ink dark:text-zinc-100">
               {(p.frac * 100).toFixed(1)}%
             </span>
           </li>

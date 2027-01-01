@@ -1,6 +1,5 @@
 import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import {
-  fetchQuote,
   fetchQuotes,
   fetchChartBundle,
   searchTickers,

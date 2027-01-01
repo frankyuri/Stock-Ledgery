@@ -1,5 +1,4 @@
 import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
-import { z } from 'zod';
 import { prisma } from '../plugins/prisma.js';
 import { authenticate } from '../middlewares/auth.js';
 import { fetchQuotes } from '../services/market.js';

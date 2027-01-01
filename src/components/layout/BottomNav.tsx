@@ -38,7 +38,7 @@ export function BottomNav({ onOpenMenu }: BottomNavProps) {
     },
     {
       to: '/dividends',
-      label: '股息',
+      label: '股利',
       icon: Coins,
       end: false,
     },
@@ -47,7 +47,7 @@ export function BottomNav({ onOpenMenu }: BottomNavProps) {
   return (
     <nav
       className={cn(
-        'fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/80 bg-white/95 pb-safe backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/95 md:hidden',
+        'fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/70 bg-white pb-safe dark:border-zinc-800 dark:bg-zinc-900 md:hidden',
       )}
       aria-label="手持裝置行動導覽列"
     >
@@ -63,7 +63,7 @@ export function BottomNav({ onOpenMenu }: BottomNavProps) {
                 cn(
                   'relative flex flex-1 flex-col items-center justify-center py-1 text-[11px] font-medium transition-all touch-action-manipulation select-none',
                   isActive
-                    ? 'text-brand font-bold dark:text-blue-400'
+                    ? 'font-bold text-brand before:absolute before:top-0 before:h-[3px] before:w-5 before:-translate-y-px before:rounded-full before:bg-accent'
                     : 'text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200',
                 )
               }
@@ -72,13 +72,10 @@ export function BottomNav({ onOpenMenu }: BottomNavProps) {
                 <>
                   <div className="relative">
                     <Icon
-                      className={cn(
-                        'h-5 w-5 transition-transform',
-                        isActive && 'scale-110',
-                      )}
+                      className="h-5 w-5" strokeWidth={isActive ? 2.25 : 1.75}
                     />
                     {item.badge && (
-                      <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 text-[9px] font-bold text-white shadow-xs">
+                      <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-brand px-1 num text-[9px] font-bold text-white">
                         {item.badge}
                       </span>
                     )}

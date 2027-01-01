@@ -10,10 +10,8 @@ import {
   LogOut,
   Settings,
   X,
-  Command,
   ZoomIn,
   Sparkles,
-  ShieldCheck,
 } from 'lucide-react';
 import { useTickerSearch } from '@/lib/hooks/useTickerSearch';
 import { useAuthStore } from '@/store/useAuthStore';
@@ -21,7 +19,9 @@ import { useStockStore } from '@/store/useStockStore';
 import { useTheme } from '@/lib/theme';
 import { useDisplayScale } from '@/lib/displayScale';
 import { useToast } from '@/lib/toast';
+import { CLOUD_ENABLED } from '@/lib/cloud';
 import { cn } from '@/lib/cn';
+import { useTwMarket } from '@/lib/hooks/useTwMarket';
 import { getTaiwanMarketStatus, getUSMarketStatus } from '@/lib/marketStatus';
 import { QuickTradeModal } from '@/components/modals/QuickTradeModal';
 import { CurrencyToggle } from '@/components/ui/CurrencyToggle';
@@ -56,8 +56,11 @@ export function Header({ onMenuClick }: HeaderProps) {
 
   const { data: results = [] } = useTickerSearch(query);
 
-  const twMarket = getTaiwanMarketStatus();
-  const usMarket = getUSMarketStatus();
+  const twMarket = useTwMarket();
+  const markets = [
+    { name: '台股', ...getTaiwanMarketStatus(twMarket?.data.holidays) },
+    { name: '美股', ...getUSMarketStatus() },
+  ];
 
   // Close menus when clicking outside
   useEffect(() => {
@@ -102,13 +105,13 @@ export function Header({ onMenuClick }: HeaderProps) {
 
   return (
     <>
-      <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 sm:gap-3 border-b border-slate-200/80 bg-white/95 px-3 sm:px-4 md:px-6 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95">
+      <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 bg-canvas px-3.5 sm:gap-4 sm:px-5 md:h-16 md:px-8">
         <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
           {onMenuClick && (
             <button
               type="button"
               onClick={onMenuClick}
-              className="-ml-1 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800 md:hidden"
+              className="btn-icon -ml-2 md:hidden"
               aria-label="開啟選單"
             >
               <Menu className="h-5 w-5" />
@@ -130,8 +133,9 @@ export function Header({ onMenuClick }: HeaderProps) {
                 if (e.key === 'Enter' && results[0]) goto(results[0].symbol);
                 if (e.key === 'Escape') setOpen(false);
               }}
-              placeholder="搜尋代號（如 AAPL、2330）"
-              className="w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50/60 py-1.5 pl-7 sm:pl-9 pr-7 sm:pr-14 text-xs text-slate-900 placeholder:text-slate-400 transition focus:border-blue-500 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:bg-zinc-900"
+              aria-label="搜尋代號或名稱"
+              placeholder="搜尋代號或名稱"
+              className="w-full min-w-0 rounded-xl border border-transparent bg-white py-2 pl-8 pr-7 text-xs text-slate-900 transition-colors placeholder:text-slate-500 hover:border-slate-200 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:hover:border-zinc-700 dark:focus:border-blue-400 sm:pl-9 sm:pr-14"
             />
 
             {/* Shortcut badge / Clear button */}
@@ -148,15 +152,15 @@ export function Header({ onMenuClick }: HeaderProps) {
                   <X className="h-3 w-3" />
                 </button>
               ) : (
-                <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] font-medium text-slate-400 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400">
-                  <Command className="h-2.5 w-2.5" />K
+                <kbd className="hidden xl:inline-flex items-center gap-0.5 rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">
+                  /
                 </kbd>
               )}
             </div>
 
             {/* Search Dropdown */}
             {open && query && results.length > 0 && (
-              <ul className="absolute left-0 right-0 top-full mt-1.5 max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
+              <ul className="absolute left-0 right-0 top-full mt-1.5 max-h-72 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1 shadow-pop dark:border-zinc-700 dark:bg-zinc-900">
                 {results.map((r) => {
                   const inList = watchlist.includes(r.symbol);
                   return (
@@ -207,46 +211,35 @@ export function Header({ onMenuClick }: HeaderProps) {
 
         {/* Right Action Area */}
         <div className="flex items-center gap-1.5 sm:gap-2 md:gap-2.5 shrink-0">
-          {/* Market Status Badges (顯示於較寬螢幕) */}
-          <div className="hidden xl:flex items-center gap-2">
-            <div
-              className="flex items-center gap-1.5 rounded-md border border-slate-200/80 bg-slate-50/60 px-2 py-1 text-[11px] font-medium text-slate-600 dark:border-zinc-800 dark:bg-zinc-800/60 dark:text-zinc-300"
-              title={`台股 (TWSE): ${twMarket.statusText}`}
-            >
-              <span
-                className={cn(
-                  'h-1.5 w-1.5 rounded-full',
-                  twMarket.isOpen ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400 dark:bg-zinc-500',
-                )}
-              />
-              <span>台股</span>
-              <span className="text-[10px] text-slate-400 dark:text-zinc-500">{twMarket.statusText}</span>
-            </div>
-
-            <div
-              className="flex items-center gap-1.5 rounded-md border border-slate-200/80 bg-slate-50/60 px-2 py-1 text-[11px] font-medium text-slate-600 dark:border-zinc-800 dark:bg-zinc-800/60 dark:text-zinc-300"
-              title={`美股 (NYSE/NASDAQ): ${usMarket.statusText}`}
-            >
-              <span
-                className={cn(
-                  'h-1.5 w-1.5 rounded-full',
-                  usMarket.isOpen ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400 dark:bg-zinc-500',
-                )}
-              />
-              <span>美股</span>
-              <span className="text-[10px] text-slate-400 dark:text-zinc-500">{usMarket.statusText}</span>
-            </div>
+          <div className="hidden items-center gap-4 pr-2 min-[1400px]:flex">
+            {markets.map((m) => (
+              <p
+                key={m.name}
+                className="flex items-center gap-1.5 whitespace-nowrap text-[11px] font-medium text-slate-700 dark:text-zinc-300"
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    m.isOpen ? 'bg-up' : 'bg-slate-400 dark:bg-zinc-500',
+                  )}
+                />
+                {m.name}
+                <span className="font-normal text-slate-500 dark:text-zinc-400">{m.statusText}</span>
+              </p>
+            ))}
           </div>
 
           {/* Quick Trade Button */}
           <button
             type="button"
             onClick={() => setTradeModalOpen(true)}
-            className="btn btn-primary text-xs font-semibold py-1.5 px-2 sm:px-3 touch-action-manipulation shrink-0"
+            className="btn btn-primary shrink-0 px-2.5 sm:px-3.5"
             title="快速記帳 (快捷鍵 T)"
+            aria-label="快速記帳"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">記帳</span>
+            <span className="hidden xl:inline">記帳</span>
           </button>
 
           {/* Currency Toggle (TWD / USD) */}
@@ -258,29 +251,29 @@ export function Header({ onMenuClick }: HeaderProps) {
           <button
             type="button"
             onClick={toggle}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 shadow-xs transition hover:bg-slate-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700 touch-action-manipulation shrink-0"
+            className="btn-icon"
             title={theme === 'dark' ? '切換淺色模式' : '切換深色模式'}
             aria-label="切換主題"
           >
-            {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-slate-600" />}
+            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
 
           {/* Display Scale Dropdown (Desktop/Tablet only) */}
-          <div ref={scaleMenuRef} className="relative hidden md:block">
+          <div ref={scaleMenuRef} className="relative hidden lg:block">
             <button
               type="button"
               onClick={() => setScaleMenuOpen((v) => !v)}
-              className="flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+              className="btn-icon num w-auto gap-1.5 px-2 text-xs font-medium"
               title="介面顯示縮放比例"
               aria-label="介面顯示縮放比例"
             >
-              <ZoomIn className="h-3.5 w-3.5 text-slate-500 dark:text-zinc-400" />
-              <span className="font-mono">{scale}</span>
+              <ZoomIn className="h-4 w-4" />
+              <span className="hidden font-num xl:inline">{scale}</span>
             </button>
 
             {scaleMenuOpen && (
-              <div className="absolute right-0 top-full z-30 mt-1.5 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg dark:border-zinc-800 dark:bg-zinc-900 animate-in fade-in zoom-in-95 duration-100">
-                <div className="px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-zinc-800">
+              <div className="absolute right-0 top-full z-30 mt-1.5 w-56 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-pop dark:border-zinc-700 dark:bg-zinc-900">
+                <div className="px-3.5 pb-1 pt-3 text-[11px] font-medium text-slate-500 dark:text-zinc-400">
                   介面顯示比例
                 </div>
                 <div className="py-1">
@@ -335,7 +328,7 @@ export function Header({ onMenuClick }: HeaderProps) {
               </button>
 
               {menuOpen && (
-                <div className="absolute right-0 top-full z-30 mt-1.5 w-60 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="absolute right-0 top-full z-30 mt-1.5 w-60 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-pop dark:border-zinc-700 dark:bg-zinc-900">
                   <div className="border-b border-slate-100 px-4 py-3 dark:border-zinc-800">
                     <p className="text-xs font-bold text-slate-900 dark:text-zinc-100 truncate">{user.name}</p>
                     <p className="mt-0.5 text-[11px] text-slate-500 dark:text-zinc-400 truncate">{user.email}</p>
@@ -354,7 +347,7 @@ export function Header({ onMenuClick }: HeaderProps) {
                     className="flex items-center gap-2 px-4 py-2 text-xs text-slate-700 hover:bg-slate-50 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
                     <Settings className="h-3.5 w-3.5 text-slate-400 dark:text-zinc-500" />
-                    LINE 綁定與推播設定
+                    通知設定
                   </Link>
                   <button
                     type="button"
@@ -377,29 +370,24 @@ export function Header({ onMenuClick }: HeaderProps) {
                 <button
                   type="button"
                   onClick={() => {
-                    loadDemoData();
-                    toast.success('已成功載入示範帳本數據！包含台美股多元投資組合。');
+                    if (loadDemoData()) toast.success('已載入示範帳本');
                   }}
-                  className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-brand/30 bg-brand/10 px-2.5 py-1 text-xs font-semibold text-brand hover:bg-brand/20 transition"
-                  title="一鍵體驗台美股投資組合與完整資產功能"
+                  className="hidden items-center gap-1.5 whitespace-nowrap rounded-xl bg-brand/10 px-3 py-2 text-xs font-semibold text-brand transition-colors hover:bg-brand/[0.16] lg:inline-flex"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   <span>體驗示範帳本</span>
                 </button>
               )}
-              <span
-                className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800"
-                title="所有個人資產均安全儲存於您的瀏覽器本機，無需註冊即可享有完整記帳與分析功能"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-                本地記帳 (免註冊)
-              </span>
-              <Link to="/login" className="btn text-xs py-1.5 px-2 sm:px-3">
-                登入
-              </Link>
-              <Link to="/register" className="hidden sm:inline-flex btn btn-primary text-xs py-1.5 px-2.5 sm:px-3">
-                註冊
-              </Link>
+              {CLOUD_ENABLED && (
+                <>
+                  <Link to="/login" className="btn hidden sm:inline-flex">
+                    登入
+                  </Link>
+                  <Link to="/register" className="btn hidden xl:inline-flex">
+                    註冊
+                  </Link>
+                </>
+              )}
             </div>
           )}
         </div>
