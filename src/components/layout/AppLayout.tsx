@@ -6,10 +6,17 @@ import { BottomNav } from './BottomNav';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { DemoNoticeBanner } from '@/components/ui/DemoNoticeBanner';
 import { InstallBanner } from '@/components/pwa/InstallBanner';
+import { SyncNotice } from '@/components/ui/SyncNotice';
+import { useAutoSync } from '@/lib/hooks/useAutoSync';
+import { useAutoSnapshot } from '@/lib/hooks/useAutoSnapshot';
+import { useFxSync } from '@/lib/hooks/useFxSync';
 
 export function AppLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const location = useLocation();
+  useFxSync();
+  useAutoSync();
+  useAutoSnapshot();
 
   // 切換頁面時自動關掉行動版抽屜
   useEffect(() => {
@@ -32,8 +39,9 @@ export function AppLayout() {
       <Sidebar open={drawerOpen} onClose={() => setDrawerOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <Header onMenuClick={() => setDrawerOpen(true)} />
-        <main className="mx-auto w-full max-w-7xl flex-1 px-3.5 py-4 sm:p-5 md:p-8 pb-24 md:pb-8">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-3.5 pb-24 pt-2 sm:px-5 md:px-8 md:pb-12 md:pt-4">
           <InstallBanner />
+          <SyncNotice />
           <DemoNoticeBanner />
           <ErrorBoundary>
             <Outlet />

@@ -1,22 +1,17 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import {
-  ColorType,
   createChart,
   LineStyle,
   type IChartApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import {
-  Sparkles,
-  TrendingUp,
-  Sliders,
-} from 'lucide-react';
-import {
   runMonteCarloSimulation,
   type WithdrawalStrategy,
   type MonteCarloSimulationResult,
 } from '@/lib/monteCarlo';
 import { useTheme } from '@/lib/theme';
+import { baseChartOptions, chartPalette } from '@/lib/chartTheme';
 import { useCurrency } from '@/lib/hooks/useCurrency';
 import { cn } from '@/lib/cn';
 
@@ -81,27 +76,11 @@ export function MonteCarloPanel({
     const el = containerRef.current;
     if (!el || result.fanChart.length === 0) return;
 
+    const c = chartPalette(isDark);
     const chart = createChart(el, {
       height: 320,
       autoSize: true,
-      layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-        horzLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-      },
-      rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-      timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
+      ...baseChartOptions(isDark),
     });
     chartRef.current = chart;
 
@@ -116,7 +95,7 @@ export function MonteCarloPanel({
       }
       if (converted >= 100_000_000) return `${(converted / 100_000_000).toFixed(1)}億`;
       if (converted >= 10_000) return `${(converted / 10_000).toFixed(0)}萬`;
-      return `${converted}`;
+      return converted.toFixed(0);
     };
 
     const makeData = (selector: (p: (typeof result.fanChart)[0]) => number) => {
@@ -128,50 +107,50 @@ export function MonteCarloPanel({
       });
     };
 
-    // P90 (大牛市 - 藍色)
+    // P90
     const sP90 = chart.addLineSeries({
-      color: '#38bdf8',
+      color: c.reference,
       lineWidth: 2,
-      title: '90th 牛市',
+      title: '前 10%',
       priceFormat: { type: 'custom', formatter: formatCurrencyShort },
     });
     sP90.setData(makeData((p) => p.p90));
 
-    // P75 (樂觀 - 綠色)
+    // P75
     const sP75 = chart.addLineSeries({
-      color: '#34d399',
+      color: c.primary,
       lineWidth: 1,
       lineStyle: LineStyle.Dotted,
-      title: '75th 樂觀',
+      title: '前 25%',
       priceFormat: { type: 'custom', formatter: formatCurrencyShort },
     });
     sP75.setData(makeData((p) => p.p75));
 
-    // P50 (中位數 - 翡翠綠粗線)
+    // P50（中位數，粗線）
     const sP50 = chart.addLineSeries({
-      color: '#10b981',
+      color: c.primary,
       lineWidth: 3,
-      title: '50th 中位數',
+      title: '中位數',
       priceFormat: { type: 'custom', formatter: formatCurrencyShort },
     });
     sP50.setData(makeData((p) => p.p50));
 
-    // P25 (保守 - 琥珀黃)
+    // P25
     const sP25 = chart.addLineSeries({
-      color: '#fbbf24',
+      color: c.primary,
       lineWidth: 1,
       lineStyle: LineStyle.Dotted,
-      title: '25th 保守',
+      title: '後 25%',
       priceFormat: { type: 'custom', formatter: formatCurrencyShort },
     });
     sP25.setData(makeData((p) => p.p25));
 
-    // P10 (悲觀/熊市 - 玫瑰紅虛線)
+    // P10
     const sP10 = chart.addLineSeries({
-      color: '#f43f5e',
+      color: c.down,
       lineWidth: 2,
       lineStyle: LineStyle.Dashed,
-      title: '10th 悲觀',
+      title: '後 10%',
       priceFormat: { type: 'custom', formatter: formatCurrencyShort },
     });
     sP10.setData(makeData((p) => p.p10));
@@ -184,248 +163,147 @@ export function MonteCarloPanel({
     };
   }, [result, isDark, baseCurrency, convertToBase]);
 
+  const tone =
+    result.successRate >= 90
+      ? 'text-up'
+      : result.successRate >= 75
+        ? 'text-amber-700 dark:text-amber-300'
+        : 'text-down';
+
   return (
     <div className="space-y-6">
-      {/* Simulation Result Header Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {/* Success Rate */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-              30 年提領成功率
-            </span>
-            <span
-              className={cn(
-                'rounded-full px-2 py-0.5 text-[10px] font-bold',
-                result.successRate >= 90
-                  ? 'bg-emerald-500/10 text-emerald-500'
-                  : result.successRate >= 75
-                  ? 'bg-amber-500/10 text-amber-500'
-                  : 'bg-rose-500/10 text-rose-500',
-              )}
-            >
-              {result.srrRiskLevel === 'LOW'
-                ? '低風險'
-                : result.srrRiskLevel === 'MODERATE'
-                ? '中度風險'
-                : '高風險警戒'}
-            </span>
-          </div>
-          <p className="mt-3 font-mono text-3xl font-bold text-slate-900 dark:text-zinc-100 num">
+      <div className="flex flex-wrap items-end justify-between gap-x-10 gap-y-4">
+        <div>
+          <p className="text-sm text-slate-500 dark:text-zinc-400">{years} 年內資產沒用完的機率</p>
+          <p className={cn('num mt-1 font-num text-4xl font-semibold', tone)}>
             {result.successRate.toFixed(1)}%
           </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-            基於 {result.totalRuns.toLocaleString()} 次市場隨機情境測算
-          </p>
         </div>
-
-        {/* Median Final Wealth */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-            期末資產中位數 (50th)
-          </span>
-          <p className="mt-3 font-mono text-2xl font-bold text-emerald-500 num">
-            {formatMoney(result.medianEndingNetWorth, 'TWD')}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-            第 {years} 年資產中位數 (穩健行情)
-          </p>
-        </div>
-
-        {/* 10th Percentile (Stress scenario) */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-            熊市壓力情境 (10th)
-          </span>
-          <p
-            className={cn(
-              'mt-3 font-mono text-2xl font-bold num',
-              result.worstEndingNetWorth > 0 ? 'text-slate-900 dark:text-zinc-100' : 'text-rose-500',
-            )}
-          >
-            {formatMoney(result.worstEndingNetWorth, 'TWD')}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-            連續熊市與停滯性通膨等極端市況
-          </p>
-        </div>
-
-        {/* 90th Percentile (Bull market) */}
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-            牛市爆發情境 (90th)
-          </span>
-          <p className="mt-3 font-mono text-2xl font-bold text-sky-500 num">
-            {formatMoney(result.bestEndingNetWorth, 'TWD')}
-          </p>
-          <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-            大牛市與高複利倍增情境
-          </p>
-        </div>
-      </div>
-
-      {/* Strategy Selector & Controls */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 dark:border-zinc-800 pb-3">
-          <div className="flex items-center gap-2">
-            <Sliders className="h-4 w-4 text-brand" />
-            <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100">
-              提領策略與壓力測試參數
-            </h3>
-          </div>
-
-          {/* SWR Strategy Buttons */}
-          <div className="inline-flex rounded-lg border border-black/10 bg-black/[0.03] p-1 dark:border-white/10 dark:bg-white/5 text-xs">
-            {[
-              { id: 'FIXED_INFLATION_ADJUSTED', label: '固定通膨調整 (Trinity Rule)' },
-              { id: 'GUYTON_KLINGER', label: '護欄法則 (動態調節)' },
-              { id: 'PERCENTAGE_OF_PORTFOLIO', label: '固定比例提領 (永遠不破產)' },
-            ].map((s) => (
-              <button
-                key={s.id}
-                onClick={() => setStrategy(s.id as WithdrawalStrategy)}
+        <dl className="flex flex-wrap gap-x-8 gap-y-3">
+          {(
+            [
+              ['市場很差時', result.worstEndingNetWorth],
+              ['一般情況', result.medianEndingNetWorth],
+              ['市場很好時', result.bestEndingNetWorth],
+            ] as const
+          ).map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-xs text-slate-500 dark:text-zinc-400">{label}</dt>
+              <dd
                 className={cn(
-                  'rounded-md px-3 py-1 font-medium transition',
-                  strategy === s.id
-                    ? 'bg-brand text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-200',
+                  'num mt-0.5 font-num text-base font-bold',
+                  value > 0 ? 'text-slate-900 dark:text-zinc-100' : 'text-down',
                 )}
               >
-                {s.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Sliders row */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-          <div>
-            <div className="flex justify-between font-semibold text-slate-700 dark:text-zinc-300">
-              <span>年化波動度 (標準差 σ)</span>
-              <span className="font-mono font-bold text-brand">{(volatility * 100).toFixed(0)}%</span>
+                {formatMoney(value, 'TWD')}
+              </dd>
             </div>
-            <input
-              type="range"
-              min="0.08"
-              max="0.30"
-              step="0.01"
-              value={volatility}
-              onChange={(e) => setVolatility(Number(e.target.value))}
-              className="mt-2 w-full accent-brand"
-            />
-            <span className="text-[11px] text-slate-500 dark:text-zinc-400">大盤約 15~18%，科技成長約 22~28%</span>
-          </div>
-
-          <div>
-            <div className="flex justify-between font-semibold text-slate-700 dark:text-zinc-300">
-              <span>模擬路徑次數</span>
-              <span className="font-mono font-bold text-brand">{simCount} 次</span>
-            </div>
-            <input
-              type="range"
-              min="500"
-              max="5000"
-              step="500"
-              value={simCount}
-              onChange={(e) => setSimCount(Number(e.target.value))}
-              className="mt-2 w-full accent-brand"
-            />
-            <span className="text-[11px] text-slate-500 dark:text-zinc-400">次數愈高，極端風險評估愈精準</span>
-          </div>
-
-          <div>
-            <div className="flex justify-between font-semibold text-slate-700 dark:text-zinc-300">
-              <span>模擬總年期</span>
-              <span className="font-mono font-bold text-brand">{years} 年</span>
-            </div>
-            <input
-              type="range"
-              min="10"
-              max="40"
-              step="5"
-              value={years}
-              onChange={(e) => setYears(Number(e.target.value))}
-              className="mt-2 w-full accent-brand"
-            />
-            <span className="text-[11px] text-slate-500 dark:text-zinc-400">退休後持續提領之規劃年期</span>
-          </div>
-
-          <div>
-            <div className="flex justify-between font-semibold text-slate-700 dark:text-zinc-300">
-              <span>提領開始年份 (緩衝期)</span>
-              <span className="font-mono font-bold text-brand">
-                {retirementOffset === 0 ? '立即開始提領' : `${retirementOffset} 年後開始提領`}
-              </span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="15"
-              step="1"
-              value={retirementOffset}
-              onChange={(e) => setRetirementOffset(Number(e.target.value))}
-              className="mt-2 w-full accent-brand"
-            />
-            <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-              前 N 年維持每月 {formatMoney(annualInvestment / 12, 'TWD')} 投入
-            </span>
-          </div>
-        </div>
+          ))}
+        </dl>
       </div>
 
-      {/* Fan Chart View */}
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-          <div>
-            <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-emerald-500" />
-              蒙地卡羅扇形分佈圖 (Fan Chart - 30 年路徑)
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-zinc-400">
-              展示在 2,000 次隨機市場震盪下，投資組合資本的 90th、75th、50th、25th 與 10th 百分位走勢。
-            </p>
-          </div>
-
-          {/* Chart Legend */}
-          <div className="flex flex-wrap items-center gap-3 text-[11px]">
-            <span className="flex items-center gap-1.5 font-medium text-sky-400">
-              <span className="h-2 w-2 rounded-full bg-sky-400" />
-              90th 牛市
-            </span>
-            <span className="flex items-center gap-1.5 font-medium text-emerald-500">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              50th 中位數
-            </span>
-            <span className="flex items-center gap-1.5 font-medium text-rose-500">
-              <span className="h-2 w-2 rounded-full bg-rose-500" />
-              10th 悲觀
-            </span>
-          </div>
-        </div>
-
-        {/* Lightweight Charts Render Container */}
-        <div ref={containerRef} className="w-full" />
+      <div>
+        <div ref={containerRef} className="h-[320px] w-full" />
+        <p className="mt-2 text-xs text-slate-500 dark:text-zinc-400">
+          粗線是中位數，虛線是最差與最好的 10%，共模擬 {result.totalRuns.toLocaleString()} 次。
+        </p>
       </div>
 
-      {/* Sequence of Returns Risk & Stress Diagnostic Banner */}
-      <div className="rounded-2xl border border-brand/20 bg-brand/5 p-4 flex items-start gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand/10 text-brand">
-          <Sparkles className="h-5 w-5" />
-        </div>
-        <div>
-          <div className="text-sm font-bold text-brand">
-            量化風控診斷：報酬順序風險 (Sequence of Returns Risk) 評估
-          </div>
-          <p className="mt-1 text-xs text-slate-700 dark:text-zinc-300 leading-relaxed">
-            {result.recommendationNote}
-          </p>
-          {strategy === 'GUYTON_KLINGER' && (
-            <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400 font-semibold">
-              ✓ 目前已啟用「蓋頓-克林格護欄法則」：在熊市資產大幅縮水時自動將開銷凍結或調降 10%，有效將破產風險壓低至最低限度。
-            </p>
-          )}
+      <p className="text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+        {result.recommendationNote}
+        {strategy === 'GUYTON_KLINGER' && ' 這個方式會在資產大幅縮水時，把提領金額凍結或調降 10%。'}
+      </p>
+
+      <div className="border-t border-slate-100 pt-5 dark:border-zinc-800">
+        <label className="flex flex-wrap items-center gap-3 text-sm">
+          <span className="font-semibold text-slate-700 dark:text-zinc-200">提領方式</span>
+          <select
+            value={strategy}
+            onChange={(e) => setStrategy(e.target.value as WithdrawalStrategy)}
+            className="input w-auto py-2 text-sm"
+          >
+            <option value="FIXED_INFLATION_ADJUSTED">固定金額，隨通膨調整</option>
+            <option value="GUYTON_KLINGER">依市場狀況增減</option>
+            <option value="PERCENTAGE_OF_PORTFOLIO">每年提領固定比例</option>
+          </select>
+        </label>
+        <div className="mt-5 grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2">
+          <Slider
+            label="每年波動"
+            display={`${(volatility * 100).toFixed(0)}%`}
+            hint="大盤約 15–18%，科技股約 22–28%"
+            min={0.08}
+            max={0.3}
+            step={0.01}
+            value={volatility}
+            onChange={setVolatility}
+          />
+          <Slider
+            label="模擬年數"
+            display={`${years} 年`}
+            min={10}
+            max={40}
+            step={5}
+            value={years}
+            onChange={setYears}
+          />
+          <Slider
+            label="幾年後開始提領"
+            display={retirementOffset === 0 ? '現在' : `${retirementOffset} 年後`}
+            hint={`開始提領前，每月投入 ${formatMoney(annualInvestment / 12, 'TWD')}`}
+            min={0}
+            max={15}
+            step={1}
+            value={retirementOffset}
+            onChange={setRetirementOffset}
+          />
+          <Slider
+            label="模擬次數"
+            display={`${simCount.toLocaleString()} 次`}
+            hint="次數越多結果越穩定"
+            min={500}
+            max={5000}
+            step={500}
+            value={simCount}
+            onChange={setSimCount}
+          />
         </div>
       </div>
     </div>
+  );
+}
+
+function Slider({
+  label,
+  display,
+  hint,
+  onChange,
+  ...range
+}: {
+  label: string;
+  display: string;
+  hint?: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <label className="block text-sm">
+      <span className="flex items-baseline justify-between gap-3">
+        <span className="font-semibold text-slate-700 dark:text-zinc-200">{label}</span>
+        <span className="num font-num font-semibold text-slate-900 dark:text-zinc-100">
+          {display}
+        </span>
+      </span>
+      <input
+        type="range"
+        {...range}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="mt-2 w-full cursor-pointer accent-brand"
+      />
+      {hint && <span className="text-xs text-slate-500 dark:text-zinc-400">{hint}</span>}
+    </label>
   );
 }

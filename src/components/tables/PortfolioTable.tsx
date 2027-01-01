@@ -8,41 +8,39 @@ import {
   getSortedRowModel,
   useReactTable,
 } from '@tanstack/react-table';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
-  TrendingUp,
-  TrendingDown,
-  ArrowUpDown,
   ArrowUp,
   ArrowDown,
   PlusCircle,
   MinusCircle,
-  ExternalLink,
   Search,
   Download,
-  Trash2,
 } from 'lucide-react';
-import type { PortfolioHolding, TransactionType } from '@/types/stock';
+import { todayISO } from '@/lib/date';
+import type { ValuedHolding } from '@/lib/portfolioValue';
+import type { TransactionType } from '@/types/stock';
 import {
   changeColor,
   formatCurrency,
   formatNumber,
   formatPercent,
   formatShares,
+  formatTotal,
 } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import { QuickTradeModal } from '@/components/modals/QuickTradeModal';
 import { useToast } from '@/lib/toast';
 
 interface Props {
-  data: PortfolioHolding[];
-  onRemove?: (symbol: string) => void;
-  stale?: boolean;
+  data: ValuedHolding[];
+  /** 市值與損益的換算幣別 */
+  base: string;
 }
 
-export function PortfolioTable({ data, onRemove, stale }: Props) {
+export function PortfolioTable({ data, base }: Props) {
   const [sorting, setSorting] = useState<SortingState>([
-    { id: 'marketValue', desc: true },
+    { id: 'valueBase', desc: true },
   ]);
   const [filter, setFilter] = useState('');
   const [tradeTarget, setTradeTarget] = useState<{ symbol: string; type: TransactionType } | null>(null);
@@ -50,13 +48,9 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
   const navigate = useNavigate();
   const toast = useToast();
 
-  const totalMarketValue = useMemo(() => {
-    return data.reduce((acc, h) => acc + h.marketValue, 0);
-  }, [data]);
-
   function exportCSV() {
     if (data.length === 0) return;
-    const headers = ['代號', '標的名稱', '持有股數', '平均成本', '目前現價', '今日漲跌幅', '市值', '未實現損益', '報酬率', '幣別'];
+    const headers = ['代號', '標的名稱', '持有股數', '平均成本', '目前現價', '今日漲跌幅', '市值', '未實現損益', '報酬率', '幣別', `市值(${base})`, `損益(${base})`, '佔比'];
     const rows = data.map((h) => [
       h.symbol,
       `"${h.name.replace(/"/g, '""')}"`,
@@ -68,13 +62,16 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
       h.gainLoss,
       `${h.gainLossPercent}%`,
       h.currency,
+      h.valueBase.toFixed(2),
+      h.gainBase.toFixed(2),
+      `${h.weight.toFixed(2)}%`,
     ]);
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `portfolio-holdings-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `portfolio-holdings-${todayISO()}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -82,14 +79,20 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
     toast.success('已匯出持股明細 CSV');
   }
 
-  const columns = useMemo<ColumnDef<PortfolioHolding>[]>(() => {
-    const base: ColumnDef<PortfolioHolding>[] = [
+  const columns = useMemo<ColumnDef<ValuedHolding>[]>(() => {
+    const list: ColumnDef<ValuedHolding>[] = [
       {
         accessorKey: 'symbol',
-        header: '代號 / 標的',
+        header: '標的',
         cell: (ctx) => (
           <div className="flex flex-col">
-            <span className="font-bold text-ink dark:text-zinc-100">{ctx.row.original.symbol}</span>
+            <Link
+              to={`/stock/${encodeURIComponent(ctx.row.original.symbol)}`}
+              onClick={(e) => e.stopPropagation()}
+              className="self-start font-bold text-ink hover:underline dark:text-zinc-100"
+            >
+              {ctx.row.original.symbol}
+            </Link>
             <span className="text-xs text-ink-mute dark:text-zinc-400 truncate max-w-[200px]">
               {ctx.row.original.name}
             </span>
@@ -98,92 +101,69 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
       },
       {
         accessorKey: 'shares',
-        header: '持有股數',
+        header: '股數與均價',
         cell: (ctx) => (
-          <span className="font-mono font-medium num text-ink dark:text-zinc-100">
-            {formatShares(ctx.getValue<number>())}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'avgCost',
-        header: '平均成本',
-        cell: (ctx) => (
-          <span className="font-mono num text-ink-soft dark:text-zinc-300">
-            {formatNumber(ctx.getValue<number>())}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'price',
-        header: '最新現價',
-        cell: (ctx) => (
-          <span className="font-mono font-semibold num text-ink dark:text-zinc-100">
-            {formatNumber(ctx.getValue<number>())}
-          </span>
-        ),
-      },
-      {
-        accessorKey: 'changePercent',
-        header: '今日漲跌',
-        cell: (ctx) => {
-          const v = ctx.getValue<number>();
-          return (
-            <span
-              className={cn(
-                'inline-flex items-center gap-0.5 font-mono text-xs font-semibold num',
-                changeColor(v),
-              )}
-            >
-              {v > 0 ? <TrendingUp className="h-3 w-3" /> : v < 0 ? <TrendingDown className="h-3 w-3" /> : null}
-              {formatPercent(v)}
+          <div className="num flex flex-col font-num">
+            <span className="font-medium text-ink dark:text-zinc-100">
+              {formatShares(ctx.getValue<number>())}
             </span>
-          );
-        },
+            <span className="text-xs text-ink-mute dark:text-zinc-400">
+              {formatCurrency(ctx.row.original.avgCost, ctx.row.original.currency)}
+            </span>
+          </div>
+        ),
       },
       {
-        accessorKey: 'marketValue',
-        header: '部位市值',
+        // 現價與今日漲跌放同一格，排序依漲跌幅
+        accessorKey: 'changePercent',
+        header: '現價與今日',
         cell: (ctx) => (
-          <span className="font-mono font-bold num text-ink dark:text-zinc-100">
-            {formatCurrency(ctx.getValue<number>(), ctx.row.original.currency)}
+          <div className="num flex flex-col font-num">
+            <span className="font-semibold text-ink dark:text-zinc-100">
+              {formatCurrency(ctx.row.original.price, ctx.row.original.currency)}
+            </span>
+            <span className={cn('text-xs font-semibold', changeColor(ctx.getValue<number>()))}>
+              {formatPercent(ctx.getValue<number>())}
+            </span>
+          </div>
+        ),
+      },
+      {
+        accessorKey: 'valueBase',
+        header: '市值',
+        cell: (ctx) => (
+          <span className="num font-num font-bold text-ink dark:text-zinc-100">
+            {formatTotal(ctx.getValue<number>(), base)}
           </span>
         ),
       },
       {
-        id: 'weight',
-        header: '部位佔比',
+        accessorKey: 'weight',
+        header: '佔比',
         cell: (ctx) => {
-          const val = ctx.row.original.marketValue;
-          const weight = totalMarketValue > 0 ? (val / totalMarketValue) * 100 : 0;
+          const weight = ctx.getValue<number>();
           return (
-            <div className="flex flex-col gap-1 w-24">
-              <span className="font-mono text-xs font-semibold text-ink dark:text-zinc-200">
+            <div className="ml-auto w-16">
+              <span className="num font-num text-xs font-semibold text-ink dark:text-zinc-200">
                 {weight.toFixed(1)}%
               </span>
-              <div className="h-1.5 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
-                <div
-                  className="h-full bg-brand rounded-full transition-all duration-300"
-                  style={{ width: `${Math.min(100, Math.max(0, weight))}%` }}
-                />
+              <div className="mt-1 h-2 w-full bg-slate-100 dark:bg-zinc-800">
+                <div className="ticks h-full bg-brand" style={{ width: `${weight}%` }} />
               </div>
             </div>
           );
         },
       },
       {
-        accessorKey: 'gainLoss',
+        accessorKey: 'gainBase',
         header: '未實現損益',
         cell: (ctx) => {
           const row = ctx.row.original;
           return (
             <div
-              className={cn('flex flex-col font-medium num', changeColor(row.gainLoss))}
+              className={cn('flex flex-col font-medium num', changeColor(row.gainBase))}
             >
-              <span className="font-mono font-bold">
-                {row.gainLoss > 0 ? '+' : ''}
-                {formatCurrency(row.gainLoss, row.currency)}
-              </span>
+              <span className="font-num font-bold">{formatTotal(row.gainBase, base, true)}</span>
               <span className="text-xs font-semibold">
                 {formatPercent(row.gainLossPercent)}
               </span>
@@ -198,50 +178,34 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
           const sym = ctx.row.original.symbol;
           return (
             <div
-              className="flex items-center gap-1"
+              className="flex items-center justify-end gap-1"
               onClick={(e) => e.stopPropagation()}
             >
               <button
                 type="button"
                 onClick={() => setTradeTarget({ symbol: sym, type: 'BUY' })}
-                className="rounded-lg p-1.5 text-ink-mute dark:text-zinc-400 transition hover:bg-black/5 hover:text-up dark:hover:bg-white/10"
+                className="btn-icon"
                 title="加碼買進"
+                aria-label={`加碼買進 ${sym}`}
               >
                 <PlusCircle className="h-4 w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => setTradeTarget({ symbol: sym, type: 'SELL' })}
-                className="rounded-lg p-1.5 text-ink-mute dark:text-zinc-400 transition hover:bg-black/5 hover:text-down dark:hover:bg-white/10"
-                title="賣出獲利 / 停損"
+                className="btn-icon"
+                title="賣出"
+                aria-label={`賣出 ${sym}`}
               >
                 <MinusCircle className="h-4 w-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => navigate(`/stock/${encodeURIComponent(sym)}`)}
-                className="rounded-lg p-1.5 text-ink-mute dark:text-zinc-400 transition hover:bg-black/5 hover:text-brand dark:hover:bg-white/10"
-                title="個股詳細研究"
-              >
-                <ExternalLink className="h-4 w-4" />
-              </button>
-              {onRemove && (
-                <button
-                  type="button"
-                  onClick={() => onRemove(sym)}
-                  className="rounded-lg p-1.5 text-ink-mute dark:text-zinc-400 transition hover:bg-black/5 hover:text-down dark:hover:bg-white/10"
-                  title="從持股中移除"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              )}
             </div>
           );
         },
       },
     ];
-    return base;
-  }, [totalMarketValue, onRemove, navigate]);
+    return list;
+  }, [base]);
 
   const table = useReactTable({
     data,
@@ -259,29 +223,19 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
       <div className="card overflow-hidden">
         <div className="card-header flex-wrap gap-3">
           <div>
-            <h3 className="section-title">持股資產分佈表</h3>
-            <p className="section-hint">
-              共 {data.length} 檔持股部位 · 點選任一列即可深入個股 K 線分析
-            </p>
+            <h2 className="section-title">持有 {data.length} 檔</h2>
+            <p className="section-hint">單價為原幣，市值與損益換算成 {base}</p>
           </div>
 
           <div className="flex items-center gap-2.5">
-            {stale && (
-              <span
-                className="chip border-amber-400/40 bg-amber-50/80 text-amber-700 dark:bg-amber-950/20 dark:text-amber-300 text-xs"
-                title="部分報價來源失敗，正在使用快取"
-              >
-                ⚠ 報價可能延遲
-              </span>
-            )}
-
             {/* Filter Search Input */}
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint dark:text-zinc-500" />
               <input
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="搜尋代號或名稱…"
+                aria-label="篩選持股"
+                placeholder="代號或名稱"
                 className="input py-1.5 pl-8 pr-3 text-xs w-40 sm:w-52"
               />
             </div>
@@ -294,13 +248,13 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
               title="匯出持股為 CSV 檔案"
             >
               <Download className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">匯出 CSV</span>
+              <span className="sr-only sm:not-sr-only">匯出 CSV</span>
             </button>
           </div>
         </div>
 
-        {/* Mobile Touch Cards View (sm:hidden) */}
-        <div className="sm:hidden divide-y divide-black/5 dark:divide-white/5">
+        {/* Mobile Touch Cards View (lg:hidden) */}
+        <div className="lg:hidden divide-y divide-black/5 dark:divide-white/5">
           {table.getRowModel().rows.map((row) => {
             const h = row.original;
             return (
@@ -342,19 +296,18 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
                 {/* Middle row: Price, Day Change, Market Value */}
                 <div className="mt-2.5 flex items-baseline justify-between gap-2">
                   <div className="flex items-baseline gap-2">
-                    <span className="font-mono text-base font-bold text-ink dark:text-zinc-100 num">
+                    <span className="font-num text-base font-bold text-ink dark:text-zinc-100 num">
                       {formatNumber(h.price)}
                     </span>
-                    <span className={cn('font-mono text-xs font-semibold num', changeColor(h.changePercent))}>
-                      {h.changePercent > 0 ? '+' : ''}
+                    <span className={cn('font-num text-xs font-semibold num', changeColor(h.changePercent))}>
                       {formatPercent(h.changePercent)}
                     </span>
                   </div>
 
                   <div className="text-right">
                     <span className="text-xs text-ink-mute dark:text-zinc-400">市值 </span>
-                    <span className="font-mono text-sm font-bold text-ink dark:text-zinc-100 num">
-                      {formatCurrency(h.marketValue, h.currency)}
+                    <span className="font-num text-sm font-bold text-ink dark:text-zinc-100 num">
+                      {formatTotal(h.valueBase, base)}
                     </span>
                   </div>
                 </div>
@@ -362,19 +315,19 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
                 {/* Bottom row: Shares & Avg Cost, Unrealized Gain/Loss */}
                 <div className="mt-1.5 flex items-center justify-between text-xs text-ink-mute dark:text-zinc-400">
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono num font-medium text-ink-soft dark:text-zinc-300">
+                    <span className="font-num num font-medium text-ink-soft dark:text-zinc-300">
                       {formatShares(h.shares)} 股
                     </span>
                     <span>·</span>
                     <span>成本 {formatNumber(h.avgCost)}</span>
                   </div>
 
-                  <div className="flex items-center gap-1.5 font-mono font-semibold num">
+                  <div className="flex items-center gap-1.5 font-num font-semibold num">
                     <span className={changeColor(h.gainLoss)}>
-                      {h.gainLoss >= 0 ? '+' : ''}{formatNumber(h.gainLoss)}
+                      {formatTotal(h.gainBase, base, true)}
                     </span>
-                    <span className={cn('rounded px-1 py-0.5 text-[10px]', h.gainLoss >= 0 ? 'bg-emerald-500/10 text-up' : 'bg-rose-500/10 text-down')}>
-                      {h.gainLossPercent >= 0 ? '+' : ''}{formatPercent(h.gainLossPercent)}
+                    <span className={cn(changeColor(h.gainLoss))}>
+                      {formatPercent(h.gainLossPercent)}
                     </span>
                   </div>
                 </div>
@@ -390,57 +343,57 @@ export function PortfolioTable({ data, onRemove, stale }: Props) {
         </div>
 
         {/* Desktop / Tablet Multi-Column Table View (hidden sm:block) */}
-        <div className="hidden sm:block overflow-x-auto">
-          <table className="min-w-full divide-y divide-black/5 dark:divide-white/10 text-sm">
+        <div className="hidden lg:block overflow-x-auto">
+          <table className="table [&_:is(td,th):not(:first-child)]:pl-3 [&_:is(td,th):not(:last-child)]:pr-3">
             <thead>
               {table.getHeaderGroups().map((group) => (
-                <tr key={group.id} className="bg-black/[0.02] dark:bg-white/[0.02]">
+                <tr key={group.id}>
                   {group.headers.map((header) => {
                     const sorted = header.column.getIsSorted();
                     const sortable = header.column.getCanSort() && header.id !== 'actions';
                     return (
                       <th
                         key={header.id}
-                        onClick={
-                          sortable ? header.column.getToggleSortingHandler() : undefined
+                        aria-sort={
+                          sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : undefined
                         }
-                        className={cn(
-                          'select-none px-5 py-3.5 text-left text-xs font-bold uppercase tracking-[0.12em] text-ink-mute dark:text-zinc-400 transition',
-                          sortable && 'cursor-pointer hover:text-ink dark:hover:text-zinc-200',
-                        )}
+                        className={cn(header.id !== 'symbol' && 'text-right')}
                       >
-                        <span className="inline-flex items-center gap-1.5">
-                          {flexRender(header.column.columnDef.header, header.getContext())}
-                          {sortable && (
-                            sorted === 'asc' ? (
-                              <ArrowUp className="h-3 w-3 text-brand" />
-                            ) : sorted === 'desc' ? (
-                              <ArrowDown className="h-3 w-3 text-brand" />
-                            ) : (
-                              <ArrowUpDown className="h-3 w-3 opacity-40" />
-                            )
-                          )}
-                        </span>
+                        {sortable ? (
+                          <button
+                            type="button"
+                            onClick={header.column.getToggleSortingHandler()}
+                            className={cn(
+                              'inline-flex items-center gap-1 hover:text-ink dark:hover:text-zinc-200',
+                              sorted && 'font-semibold text-ink dark:text-zinc-100',
+                            )}
+                          >
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                            {sorted === 'asc' && <ArrowUp className="h-3 w-3" aria-hidden />}
+                            {sorted === 'desc' && <ArrowDown className="h-3 w-3" aria-hidden />}
+                          </button>
+                        ) : (
+                          <span className="sr-only">
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                          </span>
+                        )}
                       </th>
                     );
                   })}
                 </tr>
               ))}
             </thead>
-            <tbody className="divide-y divide-black/5 dark:divide-white/5">
+            <tbody>
               {table.getRowModel().rows.map((row) => (
                 <tr
                   key={row.id}
                   onClick={() =>
                     navigate(`/stock/${encodeURIComponent(row.original.symbol)}`)
                   }
-                  className="cursor-pointer transition hover:bg-black/[0.03] dark:hover:bg-white/5"
+                  className="cursor-pointer"
                 >
                   {row.getVisibleCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      className="whitespace-nowrap px-5 py-3.5 text-ink-soft dark:text-zinc-300"
-                    >
+                    <td key={cell.id} className={cell.column.id === 'symbol' ? undefined : 'text-right'}>
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </td>
                   ))}

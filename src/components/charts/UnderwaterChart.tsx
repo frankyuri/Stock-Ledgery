@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
 import {
-  ColorType,
   createChart,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
+import { baseChartOptions, chartPalette } from '@/lib/chartTheme';
 import { useTheme } from '@/lib/theme';
 import type { ReturnPoint } from '@/lib/riskAnalytics';
 
@@ -26,35 +26,17 @@ export function UnderwaterChart({ data, height = 180 }: Props) {
     const el = containerRef.current;
     if (!el) return;
 
+    const c = chartPalette(isDark);
     const chart = createChart(el, {
       height,
       autoSize: true,
-      layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-        horzLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-      },
-      rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-      timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-        timeVisible: false,
-        secondsVisible: false,
-      },
+      ...baseChartOptions(isDark),
     });
 
     const series = chart.addAreaSeries({
-      lineColor: '#f43f5e',
-      topColor: 'rgba(244, 63, 94, 0.02)',
-      bottomColor: 'rgba(244, 63, 94, 0.35)',
+      lineColor: c.down,
+      topColor: 'transparent',
+      bottomColor: c.downFill,
       lineWidth: 2,
       priceFormat: {
         type: 'custom',
@@ -70,30 +52,7 @@ export function UnderwaterChart({ data, height = 180 }: Props) {
       chartRef.current = null;
       seriesRef.current = null;
     };
-  }, [height]);
-
-  useEffect(() => {
-    if (!chartRef.current) return;
-    chartRef.current.applyOptions({
-      layout: {
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-        horzLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-      },
-      rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-      timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-    });
-  }, [isDark]);
+  }, [height, isDark]);
 
   useEffect(() => {
     if (!seriesRef.current || data.length === 0) return;
@@ -105,7 +64,7 @@ export function UnderwaterChart({ data, height = 180 }: Props) {
       })),
     );
     chartRef.current?.timeScale().fitContent();
-  }, [data]);
+  }, [data, height, isDark]);
 
   return <div ref={containerRef} style={{ height }} className="w-full" />;
 }

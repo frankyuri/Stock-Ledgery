@@ -1,506 +1,450 @@
-import { useMemo, useRef, useState } from 'react';
-import {
-  Database,
-  Download,
-  Upload,
-  History,
-  Layers,
-  Bookmark,
-  ShieldCheck,
-  AlertCircle,
-  FileCheck2,
-  Cloud,
-  CloudUpload,
-  CloudDownload,
-  RefreshCw,
-  Sparkles,
-  Trash2,
-  Coins,
-  Smartphone,
-  CheckCircle2,
-} from 'lucide-react';
-import { usePWAInstall } from '@/lib/hooks/usePWAInstall';
+import { useRef, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { Download, Upload } from 'lucide-react';
 import { InstallPromptModal } from '@/components/pwa/InstallPromptModal';
-import { useStockStore, buildBackupSnapshot, type BackupSnapshot } from '@/store/useStockStore';
-import { useAuthStore } from '@/store/useAuthStore';
-import { apiClient } from '@/services/api';
-import { useToast } from '@/lib/toast';
-import { formatNumber } from '@/lib/format';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { MetricStrip } from '@/components/ui/MetricStrip';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { Toggle } from '@/components/ui/Toggle';
+import { CLOUD_ENABLED } from '@/lib/cloud';
 import { cn } from '@/lib/cn';
-import { useCurrency } from '@/lib/hooks/useCurrency';
-import { CurrencyToggle } from '@/components/ui/CurrencyToggle';
+import { downloadText } from '@/lib/csv';
+import { todayISO } from '@/lib/date';
+import { formatNumber } from '@/lib/format';
+import { usePWAInstall } from '@/lib/hooks/usePWAInstall';
+import { useToast } from '@/lib/toast';
+import { useAuthStore } from '@/store/useAuthStore';
+import {
+  buildBackupSnapshot,
+  countUnsynced,
+  useStockStore,
+  type BackupSnapshot,
+} from '@/store/useStockStore';
 
-function downloadJson(filename: string, data: unknown) {
-  const blob = new Blob([JSON.stringify(data, null, 2)], {
-    type: 'application/json;charset=utf-8',
-  });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-}
-
-function todayStamp(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
-}
-
-function isValidSnapshot(x: unknown): x is BackupSnapshot {
-  if (!x || typeof x !== 'object') return false;
-  const o = x as Record<string, unknown>;
+function isBackup(x: unknown): x is BackupSnapshot {
+  const o = x as Partial<BackupSnapshot> | null;
   return (
+    !!o &&
+    typeof o === 'object' &&
     Array.isArray(o.transactions) &&
     Array.isArray(o.assets) &&
     Array.isArray(o.watchlist)
   );
 }
 
+type Dialog =
+  | { kind: 'restore'; backup: BackupSnapshot }
+  | { kind: 'upload' }
+  | { kind: 'download' }
+  | { kind: 'clear' };
+
 export function DataSettings() {
   const user = useAuthStore((s) => s.user);
-  const transactions = useStockStore((s) => s.transactions);
-  const assets = useStockStore((s) => s.assets);
-  const watchlist = useStockStore((s) => s.watchlist);
-  const importBackup = useStockStore((s) => s.importBackup);
-  const loadDemoData = useStockStore((s) => s.loadDemoData);
-  const clearAllData = useStockStore((s) => s.clearAllData);
-  const { baseCurrency, setBaseCurrency, fxRate, setFxRate } = useCurrency();
-  const fileRef = useRef<HTMLInputElement>(null);
+  const store = useStockStore();
   const toast = useToast();
-  const [previewError, setPreviewError] = useState<string | null>(null);
-  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const install = usePWAInstall();
+  const close = () => setDialog(null);
 
-  const {
-    isInstalled,
-    isIOS,
-    isSafari,
-    isInAppBrowser,
-    canPromptDirectly,
-    modalOpen,
-    setModalOpen,
-    triggerInstall,
-  } = usePWAInstall();
+  const unsynced = user ? countUnsynced(store) : 0;
+  const empty = store.transactions.length === 0 && store.assets.length === 0;
 
-  const stats = useMemo(
-    () => ({
-      transactions: transactions.length,
-      assets: assets.length,
-      watchlist: watchlist.length,
-    }),
-    [transactions, assets, watchlist],
-  );
-
-  function handleExport() {
+  function exportBackup() {
     const snapshot = buildBackupSnapshot();
-    downloadJson(`stock-ledgery-backup-${todayStamp()}.json`, snapshot);
-    toast.success(`已匯出備份（${snapshot.transactions.length} 筆交易）`);
+    downloadText(
+      `stocktify-backup-${todayISO()}.json`,
+      JSON.stringify(snapshot, null, 2),
+      'application/json;charset=utf-8',
+    );
+    toast.success(`已下載備份，共 ${snapshot.transactions.length} 筆交易`);
   }
 
-  async function handleImport(file: File) {
-    setPreviewError(null);
+  async function readBackup(file: File) {
+    setFileError(null);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      if (!isValidSnapshot(parsed)) {
-        throw new Error('檔案格式不符（缺少 transactions / assets / watchlist 欄位）');
-      }
-      const ok = window.confirm(
-        `將以這份備份覆寫現有資料：\n` +
-          `  · 交易：${parsed.transactions.length} 筆\n` +
-          `  · 淨值快照：${parsed.assets.length} 筆\n` +
-          `  · 自選：${parsed.watchlist.length} 檔\n\n` +
-          `現有資料會被取代，建議先匯出一份目前的備份。確定繼續？`,
-      );
-      if (!ok) return;
-      importBackup(parsed);
-      toast.success('匯入完成，持股已重新計算');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '無法解析檔案';
-      setPreviewError(msg);
-      toast.error(`匯入失敗：${msg}`);
+      const parsed: unknown = JSON.parse(await file.text());
+      if (!isBackup(parsed)) throw new Error('format');
+      setDialog({ kind: 'restore', backup: parsed });
+    } catch {
+      setFileError(`「${file.name}」不是 Stocktify 的備份檔。要匯入券商對帳單，請到「交易紀錄」。`);
     } finally {
       if (fileRef.current) fileRef.current.value = '';
     }
   }
 
-  // 雲端備份上傳 (將本機 localStorage 資料同步覆寫至雲端資料庫)
-  async function handleCloudUpload() {
-    if (!user) {
-      toast.error('請先登入帳號方可同步至雲端');
-      return;
-    }
-    const ok = window.confirm(
-      `確定將本機 ${transactions.length} 筆交易與 ${assets.length} 筆淨值快照同步上傳至雲端 PostgreSQL 資料庫？`
-    );
-    if (!ok) return;
-
-    setIsCloudSyncing(true);
-    try {
-      const snapshot = buildBackupSnapshot();
-      const res = await apiClient.post('/backup/import', snapshot);
-      if (res.data?.success) {
-        toast.success(`☁️ 雲端備份成功！已同步 ${snapshot.transactions.length} 筆交易`);
-      }
-    } catch (err: any) {
-      toast.error(`同步失敗：${err?.response?.data?.error?.message || err.message}`);
-    } finally {
-      setIsCloudSyncing(false);
-    }
+  function restore(backup: BackupSnapshot) {
+    const { imported, skipped } = store.importBackup(backup);
+    if (skipped > 0) {
+      toast.warning(`已還原 ${imported} 筆交易，另有 ${skipped} 筆內容不完整，沒有匯入`);
+    } else toast.success(`已還原 ${imported} 筆交易`);
   }
 
-  // 雲端備份下載 (從雲端 PostgreSQL 資料庫拉取最新資料並覆寫本機)
-  async function handleCloudDownload() {
-    if (!user) {
-      toast.error('請先登入帳號方可從雲端下載');
-      return;
-    }
-    const ok = window.confirm(
-      '確定從雲端資料庫還原最新交易與持股資料？這將以雲端資料覆寫本機當前內容。'
-    );
-    if (!ok) return;
+  const syncError = () => useStockStore.getState().lastSyncError ?? '連不上雲端，請稍後再試';
 
-    setIsCloudSyncing(true);
-    try {
-      const res = await apiClient.get('/backup/export');
-      const cloudData = res.data?.data;
-      if (isValidSnapshot(cloudData)) {
-        importBackup(cloudData);
-        toast.success(`☁️ 已成功從雲端還原 ${cloudData.transactions.length} 筆交易！`);
-      }
-    } catch (err: any) {
-      toast.error(`下載失敗：${err?.response?.data?.error?.message || err.message}`);
-    } finally {
-      setIsCloudSyncing(false);
-    }
+  async function upload() {
+    if (await store.replaceCloud()) toast.success('雲端已換成這台裝置的帳本');
+    else toast.error(syncError());
+  }
+
+  async function download() {
+    if (await store.reloadFromCloud()) toast.success('已換成雲端的帳本');
+    else toast.error(syncError());
+  }
+
+  async function clear() {
+    store.clearAllData();
+    if (!user) toast.success('帳本已清空');
+    else if (await store.replaceCloud()) toast.success('這台裝置和雲端的帳本都已清空');
+    else toast.warning('這台裝置已清空；雲端會在下次連線時清空');
   }
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-ink dark:text-zinc-100 flex items-center gap-2.5">
-          <Database className="h-6 w-6 text-brand" />
-          資料備份與雲端同步
-        </h1>
-        <p className="mt-1 text-sm text-ink-mute dark:text-zinc-400">
-          支援本機 JSON 檔案離線備份，亦可一鍵同步儲存至雲端 PostgreSQL 資料庫，實現多裝置跨端同步。
-        </p>
-      </div>
+      <PageHeader title="設定與備份" hint="幣別與匯率、雲端同步、備份檔，以及清空帳本。" />
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <Stat label="交易歷史紀錄" value={stats.transactions} icon={History} />
-        <Stat label="淨值快照存檔" value={stats.assets} icon={Layers} />
-        <Stat label="自選追蹤標的" value={stats.watchlist} icon={Bookmark} />
-      </div>
+      <MetricStrip
+        items={[
+          { label: '交易紀錄', value: formatNumber(store.transactions.length, 0) },
+          { label: '淨值快照', value: formatNumber(store.assets.length, 0) },
+          { label: '自選股', value: formatNumber(store.watchlist.length, 0) },
+        ]}
+      />
 
-      {/* 偏好設定：基礎計價幣別與匯率設定 */}
-      <section className="card">
-        <div className="card-header flex-wrap gap-3">
-          <div>
-            <h2 className="section-title flex items-center gap-2">
-              <Coins className="h-5 w-5 text-brand" />
-              全域顯示幣別與匯率偏好
-            </h2>
-            <p className="section-hint">
-              設定全系統預設顯示之基準貨幣（支援新台幣與美元隨時切換），並可調整美台匯率折算基準。
-            </p>
-          </div>
-          <CurrencyToggle />
-        </div>
-        <div className="card-body grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-800/40">
-            <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300 block mb-2">
-              當前預設顯示幣別
-            </label>
-            <div className="flex gap-3">
-              {(['TWD', 'USD'] as const).map((curr) => (
-                <button
-                  key={curr}
-                  type="button"
-                  onClick={() => setBaseCurrency(curr)}
-                  className={cn(
-                    'flex-1 rounded-lg border py-2 px-3 text-xs font-bold transition text-center',
-                    baseCurrency === curr
-                      ? 'border-brand bg-brand text-white shadow-xs'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300',
-                  )}
-                >
-                  {curr === 'TWD' ? '🇹🇼 新台幣 (TWD / NT$)' : '🇺🇸 美元 (USD / $)'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 dark:border-zinc-800 dark:bg-zinc-800/40">
-            <div className="flex justify-between items-center mb-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
-                USD / TWD 換算參考匯率
-              </label>
-              <span className="text-xs font-mono font-bold text-brand">1 USD = {fxRate} TWD</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                type="number"
-                step="0.1"
-                min="20"
-                max="45"
-                value={fxRate}
-                onChange={(e) => setFxRate(Number(e.target.value) || 32.5)}
-                className="input py-1.5 text-xs font-mono font-bold"
-              />
-              <button
-                type="button"
-                onClick={() => setFxRate(32.5)}
-                className="btn py-1.5 px-3 text-xs whitespace-nowrap"
-              >
-                還原 32.5
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 雲端資料庫雙向同步卡片 */}
-      <section className="card border-brand/20 bg-brand/[0.02]">
-        <div className="card-header flex-wrap gap-3">
-          <div>
-            <h2 className="section-title flex items-center gap-2">
-              <Cloud className="h-5 w-5 text-brand" />
-              雲端資料庫即時同步
-            </h2>
-            <p className="section-hint">
-              {user
-                ? `已登入帳號：${user.email}，可自由雙向備份或還原`
-                : '登入帳號後即可一鍵將本機資料遷移或同步至 PostgreSQL 雲端資料庫'}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2.5">
-            <button
-              type="button"
-              disabled={isCloudSyncing || !user}
-              onClick={handleCloudUpload}
-              className="btn btn-primary text-xs font-semibold py-2 px-3.5 flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-            >
-              {isCloudSyncing ? <RefreshCw className="h-4 w-4 animate-spin" /> : <CloudUpload className="h-4 w-4" />}
-              <span>本機上傳至雲端</span>
-            </button>
-            <button
-              type="button"
-              disabled={isCloudSyncing || !user}
-              onClick={handleCloudDownload}
-              className="btn text-xs font-semibold py-2 px-3.5 flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <CloudDownload className="h-4 w-4 text-brand" />
-              <span>從雲端拉取至本機</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* 本機 JSON 檔案匯出 */}
-      <section className="card">
-        <div className="card-header flex-wrap gap-3">
-          <div>
-            <h2 className="section-title flex items-center gap-2">
-              <Download className="h-4 w-4 text-brand" />
-              匯出本機 JSON 備份檔
-            </h2>
-            <p className="section-hint">下載單一完整 JSON 檔案，妥善存於本機硬碟作為離線冷備份</p>
-          </div>
-          <button
-            type="button"
-            onClick={handleExport}
-            className="btn text-xs font-semibold py-2 px-4 flex items-center gap-1.5 shadow-sm"
-          >
-            <Download className="h-4 w-4" />
-            <span>下載備份 JSON</span>
-          </button>
-        </div>
-      </section>
-
-      {/* 從本機 JSON 檔案還原 */}
-      <section className="card">
-        <div className="card-header flex-wrap gap-3">
-          <div>
-            <h2 className="section-title flex items-center gap-2">
-              <Upload className="h-4 w-4 text-brand" />
-              從本機 JSON 檔案還原
-            </h2>
-            <p className="section-hint">
-              選擇先前匯出的 JSON 檔；持股與損益將依據交易歷程自動完整重建
-            </p>
-          </div>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json,.json"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void handleImport(f);
-            }}
-            className="hidden"
-            id="backup-import"
+      <div className="card divide-y divide-slate-200/70 dark:divide-zinc-800">
+        <Row title="顯示幣別" hint="所有頁面的金額都換算成這個幣別。">
+          <Segment
+            value={store.baseCurrency}
+            options={[
+              ['TWD', '新台幣'],
+              ['USD', '美元'],
+            ]}
+            onChange={store.setBaseCurrency}
           />
-          <label htmlFor="backup-import" className="btn cursor-pointer text-xs font-semibold py-2 px-4 flex items-center gap-1.5">
-            <FileCheck2 className="h-4 w-4" />
-            <span>選擇 JSON 檔案…</span>
-          </label>
+        </Row>
+        <FxRow />
+        <div className="px-4 sm:px-6">
+          <Toggle
+            label="每天自動記錄淨值"
+            hint="打開網站時，用當天的股價記一筆淨值；現金與負債沿用最近一次填的數字。"
+            checked={store.autoSnapshot}
+            onChange={store.setAutoSnapshot}
+          />
         </div>
-        {previewError && (
-          <div className="card-body border-t border-rose-300/40 bg-rose-50/60 text-xs text-rose-700 dark:border-rose-500/20 dark:bg-rose-950/20 dark:text-rose-300 flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{previewError}</span>
-          </div>
-        )}
-      </section>
+      </div>
 
-      {/* 示範數據與重置 */}
-      <section className="card">
-        <div className="card-header flex-wrap gap-3">
-          <div>
-            <h2 className="section-title flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-brand" />
-              示範帳本與本機資料重置
-            </h2>
-            <p className="section-hint">
-              提供完整的範例投資組合以體驗各項圖表與分析，亦可隨時清空所有本機暫存資料
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                loadDemoData();
-                toast.success('已成功載入示範帳本數據！包含台美股多元投資組合與歷史快照。');
-              }}
-              className="btn text-xs font-semibold py-2 px-4 flex items-center gap-1.5 border border-brand/40 text-brand bg-brand/5 hover:bg-brand/10 dark:bg-brand/10"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>一鍵載入示範數據 (Demo)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (window.confirm('確定要清空所有本機交易、持股與快照資料？此動作無法復原！')) {
-                  clearAllData();
-                  toast.info('已成功清空所有本機資料。');
-                }
-              }}
-              className="btn text-xs font-semibold py-2 px-4 flex items-center gap-1.5 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
-            >
-              <Trash2 className="h-4 w-4" />
-              <span>清空所有資料</span>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* PWA / Mobile Home Screen Shortcut Section */}
-      <section className="card card-body space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-line pb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-xs">
-              <Smartphone className="h-4 w-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-ink dark:text-zinc-100 flex items-center gap-2">
-                <span>手機桌面快捷與獨立 App (PWA)</span>
-                {isInstalled && (
-                  <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
-                    <CheckCircle2 className="h-3 w-3" /> 已安裝
-                  </span>
-                )}
-              </h2>
-              <p className="text-xs text-ink-mute dark:text-zinc-400">
-                在手機主畫面建立捷徑圖示，隨點秒開、全螢幕運作且支援離線記帳
-              </p>
-            </div>
-          </div>
-
-          <div>
-            {!isInstalled ? (
+      {CLOUD_ENABLED && (
+        <section className="card divide-y divide-slate-200/70 dark:divide-zinc-800">
+          <Row
+            title="雲端同步"
+            hint={
+              !user
+                ? '登入後，交易會自動存到雲端，換裝置也看得到。'
+                : store.isSyncing
+                  ? '同步中…'
+                  : unsynced > 0
+                    ? `以 ${user.email} 登入，還有 ${unsynced} 筆等待上傳。`
+                    : `以 ${user.email} 登入，所有內容都已存到雲端。`
+            }
+          >
+            {user ? (
               <button
                 type="button"
-                onClick={triggerInstall}
-                className="btn btn-primary text-xs font-semibold py-2 px-3.5 flex items-center gap-1.5 shadow-xs w-full sm:w-auto justify-center"
+                className="btn btn-primary"
+                disabled={store.isSyncing}
+                onClick={async () => {
+                  if (await store.retryFailed()) toast.success('已是最新');
+                  else toast.error(syncError());
+                }}
               >
-                <Smartphone className="h-3.5 w-3.5" />
-                <span>立即生成桌面快捷</span>
+                立即同步
               </button>
             ) : (
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                目前正以桌面獨立 App 運行中
-              </span>
+              <>
+                <Link to="/register" className="btn">
+                  註冊
+                </Link>
+                <Link to="/login" className="btn btn-primary">
+                  登入
+                </Link>
+              </>
             )}
-          </div>
-        </div>
+          </Row>
+          {user && (
+            <Row
+              title="兩邊不一致時"
+              hint="平常會自動合併。只有想整份換掉其中一邊時才需要用到。"
+            >
+              <button type="button" className="btn" onClick={() => setDialog({ kind: 'download' })}>
+                改用雲端的
+              </button>
+              <button type="button" className="btn" onClick={() => setDialog({ kind: 'upload' })}>
+                改用這台的
+              </button>
+            </Row>
+          )}
+        </section>
+      )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-ink-mute dark:text-zinc-400">
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-800/40 space-y-1">
-            <p className="font-semibold text-ink dark:text-zinc-200">⚡ 極速秒開</p>
-            <p className="text-[11px] leading-relaxed">內建 Service Worker 快取核心靜態檔案，開盤第一時間極速檢視。</p>
-          </div>
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-800/40 space-y-1">
-            <p className="font-semibold text-ink dark:text-zinc-200">📱 全螢幕沉浸</p>
-            <p className="text-[11px] leading-relaxed">隱藏瀏覽器網址列與上下工具列，如同 App Store 原生應用流暢。</p>
-          </div>
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3 dark:border-zinc-800 dark:bg-zinc-800/40 space-y-1">
-            <p className="font-semibold text-ink dark:text-zinc-200">🔒 離線獨立存儲</p>
-            <p className="text-[11px] leading-relaxed">買賣紀錄安全保存在本機裝置，即使無網路也可自由記錄與試算。</p>
-          </div>
-        </div>
+      <section className="card divide-y divide-slate-200/70 dark:divide-zinc-800">
+        <Row title="下載備份" hint="一個檔案包含所有交易、淨值與設定。內容沒有加密，請自行保管。">
+          <button type="button" className="btn" onClick={exportBackup}>
+            <Download className="h-4 w-4" aria-hidden />
+            下載備份檔
+          </button>
+        </Row>
+        <Row
+          title="從備份還原"
+          hint="以備份檔取代目前的帳本。"
+          error={fileError}
+        >
+          <input
+            ref={fileRef}
+            id="backup-file"
+            type="file"
+            accept="application/json,.json"
+            className="sr-only"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void readBackup(f);
+            }}
+          />
+          <label
+            htmlFor="backup-file"
+            className="btn cursor-pointer [input:focus-visible+&]:ring-2 [input:focus-visible+&]:ring-blue-500"
+          >
+            <Upload className="h-4 w-4" aria-hidden />
+            選擇備份檔
+          </label>
+        </Row>
       </section>
 
-      <section className="card card-body text-xs text-ink-mute dark:text-zinc-400 space-y-2">
-        <p className="font-semibold text-ink dark:text-zinc-200 flex items-center gap-1.5">
-          <ShieldCheck className="h-4 w-4 text-emerald-500" />
-          資料安全與隱私注意事項
-        </p>
-        <ul className="list-disc space-y-1 pl-5 leading-relaxed">
-          <li>備份檔內含未加密的完整交易紀錄與持股數據，請妥善保管避免外洩。</li>
-          <li>還原動作將會「完整覆寫」目前的本機資料，執行前建議先匯出一份目前的備份。</li>
-          <li>雲端同步會將您的交易紀錄安全保存於專屬 PostgreSQL 資料庫，支援無縫多裝置同步。</li>
-        </ul>
+      <section className="card divide-y divide-slate-200/70 dark:divide-zinc-800">
+        {!install.isInstalled && (
+          <Row title="加到手機主畫面" hint="像 App 一樣全螢幕打開，沒有網路時也能看帳本和記帳。">
+            <button type="button" className="btn" onClick={install.triggerInstall}>
+              加到主畫面
+            </button>
+          </Row>
+        )}
+        {store.isDemo ? (
+          <Row title="示範帳本" hint="移除示範資料，你自己記的會留下。">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                store.clearDemoData();
+                toast.success('示範資料已移除');
+              }}
+            >
+              移除示範資料
+            </button>
+          </Row>
+        ) : (
+          <Row
+            title="示範帳本"
+            hint={empty ? '用範例持股看看每一頁長什麼樣子。' : '帳本裡有你的紀錄時不能載入，避免混在一起。'}
+          >
+            <button
+              type="button"
+              className="btn"
+              disabled={!empty}
+              onClick={() => {
+                if (store.loadDemoData()) toast.success('已載入示範帳本');
+              }}
+            >
+              載入示範帳本
+            </button>
+          </Row>
+        )}
+        <Row title="清空帳本" hint="刪除所有交易、淨值、自選股與試算設定，無法復原。">
+          <button
+            type="button"
+            className="btn text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300"
+            onClick={() => setDialog({ kind: 'clear' })}
+          >
+            清空帳本
+          </button>
+        </Row>
       </section>
 
+      {dialog?.kind === 'restore' && (
+        <ConfirmDialog
+          title="用這份備份取代目前的帳本？"
+          confirmLabel="取代並還原"
+          onConfirm={() => restore(dialog.backup)}
+          onClose={close}
+        >
+          <p>
+            備份裡有 {dialog.backup.transactions.length} 筆交易、{dialog.backup.assets.length}{' '}
+            筆淨值、{dialog.backup.watchlist.length} 檔自選股
+            {dialog.backup.exportedAt && `，下載於 ${dialog.backup.exportedAt.slice(0, 10)}`}。
+          </p>
+          <p>
+            目前的 {store.transactions.length} 筆交易會被換掉{user && '，雲端也會一起換'}
+            。還需要的話，請先下載一份備份。
+          </p>
+        </ConfirmDialog>
+      )}
+      {dialog?.kind === 'upload' && (
+        <ConfirmDialog
+          title="用這台裝置的帳本取代雲端？"
+          confirmLabel="取代雲端"
+          danger
+          onConfirm={() => void upload()}
+          onClose={close}
+        >
+          <p>
+            雲端會變成這台裝置上的 {store.transactions.length}{' '}
+            筆交易。只存在雲端的紀錄會被刪除，其他裝置下次同步時也會跟著改。
+          </p>
+        </ConfirmDialog>
+      )}
+      {dialog?.kind === 'download' && (
+        <ConfirmDialog
+          title="用雲端的帳本取代這台裝置？"
+          confirmLabel="取代這台裝置"
+          danger
+          onConfirm={() => void download()}
+          onClose={close}
+        >
+          <p>
+            這台裝置會變成雲端上的內容
+            {unsynced > 0 ? `，還沒上傳的 ${unsynced} 筆異動會消失。` : '。'}
+          </p>
+        </ConfirmDialog>
+      )}
+      {dialog?.kind === 'clear' && (
+        <ConfirmDialog
+          title="清空整個帳本？"
+          confirmLabel="全部清空"
+          danger
+          onConfirm={() => void clear()}
+          onClose={close}
+        >
+          <p>
+            {store.transactions.length} 筆交易和 {store.assets.length} 筆淨值會被刪除
+            {user && '，這台裝置和雲端都會清空'}，無法復原。
+          </p>
+        </ConfirmDialog>
+      )}
       <InstallPromptModal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        isIOS={isIOS}
-        isSafari={isSafari}
-        isInAppBrowser={isInAppBrowser}
-        canPromptDirectly={canPromptDirectly}
-        onDirectPrompt={triggerInstall}
+        open={install.modalOpen}
+        onClose={() => install.setModalOpen(false)}
+        isIOS={install.isIOS}
+        isSafari={install.isSafari}
+        isInAppBrowser={install.isInAppBrowser}
+        canPromptDirectly={install.canPromptDirectly}
+        onDirectPrompt={install.triggerInstall}
       />
     </div>
   );
 }
 
-function Stat({
-  label,
+function FxRow() {
+  const fxRate = useStockStore((s) => s.fxRate);
+  const fxMode = useStockStore((s) => s.fxMode);
+  const fxUpdatedAt = useStockStore((s) => s.fxUpdatedAt);
+  const setFxMode = useStockStore((s) => s.setFxMode);
+  const setFxRate = useStockStore((s) => s.setFxRate);
+  const [draft, setDraft] = useState<string | null>(null);
+
+  function commit() {
+    const value = Number(draft);
+    if (draft != null && value > 0) setFxRate(value);
+    setDraft(null);
+  }
+
+  return (
+    <Row
+      title="美元匯率"
+      hint={
+        fxMode === 'manual'
+          ? '使用你填的匯率，不會自動更新。'
+          : fxUpdatedAt
+            ? `市場匯率，更新於 ${new Date(fxUpdatedAt).toLocaleString('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}。`
+            : '還沒取得市場匯率，先用預設值計算。'
+      }
+    >
+      <span className="num font-num text-sm text-slate-600 dark:text-zinc-300">1 美元 =</span>
+      {fxMode === 'manual' ? (
+        <input
+          aria-label="1 美元等於多少新台幣"
+          inputMode="decimal"
+          value={draft ?? String(fxRate)}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => e.key === 'Enter' && commit()}
+          className="input num w-24 py-1.5 text-right font-num"
+        />
+      ) : (
+        <span className="num font-num text-sm font-bold text-slate-900 dark:text-zinc-100">
+          {formatNumber(fxRate, 3)}
+        </span>
+      )}
+      <span className="text-sm text-slate-600 dark:text-zinc-300">元</span>
+      <Segment
+        value={fxMode}
+        options={[
+          ['auto', '自動'],
+          ['manual', '自己填'],
+        ]}
+        onChange={setFxMode}
+      />
+    </Row>
+  );
+}
+
+function Segment<T extends string>({
   value,
-  icon: Icon,
+  options,
+  onChange,
 }: {
-  label: string;
-  value: number;
-  icon: React.ComponentType<{ className?: string }>;
+  value: T;
+  options: [T, string][];
+  onChange: (v: T) => void;
 }) {
   return (
-    <div className="card p-5 min-w-0">
-      <div className="flex items-center justify-between gap-1">
-        <p className="label-caps truncate">{label}</p>
-        <Icon className="h-4 w-4 text-ink-faint dark:text-zinc-500 shrink-0" />
+    <div className="segment">
+      {options.map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          aria-pressed={v === value}
+          onClick={() => onChange(v)}
+          className={cn('segment-item', v === value && 'segment-item-on')}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Row({
+  title,
+  hint,
+  error,
+  children,
+}: {
+  title: string;
+  hint: ReactNode;
+  error?: string | null;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-4 sm:px-6">
+      <div className="min-w-0 flex-1 basis-60">
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">{title}</h2>
+        <p className="section-hint">{hint}</p>
+        {error && (
+          <p role="alert" className="mt-1 text-xs text-rose-600 dark:text-rose-400">
+            {error}
+          </p>
+        )}
       </div>
-      <p
-        className="mt-2 font-mono text-2xl font-bold truncate tracking-tight text-ink dark:text-zinc-100 num"
-        title={formatNumber(value, 0)}
-      >
-        {formatNumber(value, 0)}
-      </p>
+      <div className="flex flex-wrap items-center gap-2">{children}</div>
     </div>
   );
 }

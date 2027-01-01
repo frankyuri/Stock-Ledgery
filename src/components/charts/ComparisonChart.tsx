@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react';
 import {
-  ColorType,
   createChart,
   LineStyle,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts';
+import { baseChartOptions, chartPalette } from '@/lib/chartTheme';
 import { useTheme } from '@/lib/theme';
 import type { ReturnPoint } from '@/lib/riskAnalytics';
 
@@ -33,33 +33,15 @@ export function ComparisonChart({
     const el = containerRef.current;
     if (!el) return;
 
+    const c = chartPalette(isDark);
     const chart = createChart(el, {
       height,
       autoSize: true,
-      layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-        horzLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-      },
-      rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-      timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-        timeVisible: false,
-        secondsVisible: false,
-      },
+      ...baseChartOptions(isDark),
     });
 
     const portSeries = chart.addLineSeries({
-      color: '#0a84ff',
+      color: c.primary,
       lineWidth: 2,
       priceFormat: {
         type: 'custom',
@@ -68,7 +50,7 @@ export function ComparisonChart({
     });
 
     const benchSeries = chart.addLineSeries({
-      color: '#a855f7',
+      color: c.reference,
       lineWidth: 2,
       lineStyle: LineStyle.Dashed,
       priceFormat: {
@@ -87,30 +69,7 @@ export function ComparisonChart({
       portSeriesRef.current = null;
       benchSeriesRef.current = null;
     };
-  }, [height]);
-
-  useEffect(() => {
-    if (!chartRef.current) return;
-    chartRef.current.applyOptions({
-      layout: {
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
-      },
-      grid: {
-        vertLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-        horzLines: {
-          color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-        },
-      },
-      rightPriceScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-      timeScale: {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
-      },
-    });
-  }, [isDark]);
+  }, [height, isDark]);
 
   useEffect(() => {
     if (!portSeriesRef.current || !benchSeriesRef.current || data.length === 0)
@@ -129,17 +88,17 @@ export function ComparisonChart({
     portSeriesRef.current.setData(portData);
     benchSeriesRef.current.setData(benchData);
     chartRef.current?.timeScale().fitContent();
-  }, [data]);
+  }, [data, height, isDark]);
 
   return (
     <div className="relative w-full">
       <div className="mb-2 flex items-center justify-end gap-4 text-xs font-medium">
         <div className="flex items-center gap-1.5">
-          <span className="h-2 w-4 rounded-sm bg-[#0a84ff]" />
-          <span className="text-slate-800 dark:text-zinc-200">個人投資組合</span>
+          <span className="h-0.5 w-4 bg-[#1a45cc] dark:bg-[#7c9bff]" />
+          <span className="text-slate-800 dark:text-zinc-200">我的投組</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <span className="h-0.5 w-4 border-b-2 border-dashed border-[#a855f7]" />
+          <span className="h-0.5 w-4 border-b-2 border-dashed border-[#6b7892] dark:border-[#8b98b4]" />
           <span className="text-slate-600 dark:text-zinc-400">{benchmarkLabel}</span>
         </div>
       </div>

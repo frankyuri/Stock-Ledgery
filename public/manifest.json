@@ -1,13 +1,13 @@
 {
-  "name": "Stocktify 專業美台股資產管理系統",
+  "name": "Stocktify 台美股投資帳本",
   "short_name": "Stocktify",
-  "description": "專業美股台股投資組合追蹤、加權損益記帳、股息現金流預測與自動化推播系統",
+  "description": "記錄台股與美股買賣，追蹤損益、股利與資產配置",
   "start_url": "./?source=pwa",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#ffffff",
-  "theme_color": "#2563eb",
+  "background_color": "#edf0f5",
+  "theme_color": "#1238b4",
   "icons": [
     {
       "src": "./pwa-192x192.png",

@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ColorType,
   CrosshairMode,
   LineStyle,
   createChart,
   type IChartApi,
+  type CreatePriceLineOptions,
   type IPriceLine,
   type ISeriesApi,
   type Logical,
@@ -19,14 +20,12 @@ import {
   LineChart as LineChartIcon,
   Maximize2,
   Minimize2,
-  RotateCcw,
-  TrendingDown,
-  TrendingUp,
 } from 'lucide-react';
 import type { Candle, Quote, Resolution } from '@/types/stock';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/cn';
-import { formatNumber, formatPercent } from '@/lib/format';
+import { changeColor, formatLarge, formatNumber, formatPercent } from '@/lib/format';
+import { ResolutionSegment } from '@/components/ui/ResolutionSegment';
 
 export interface ChartMarker {
   time: string;
@@ -65,10 +64,19 @@ const BARS_PER_MONTH: Record<Resolution, number> = {
 };
 
 const MA_OPTIONS = [
-  { key: 'ma5', period: 5, color: '#0a84ff', label: 'MA5' },
-  { key: 'ma20', period: 20, color: '#f59e0b', label: 'MA20' },
-  { key: 'ma60', period: 60, color: '#af52de', label: 'MA60' },
+  { key: 'ma5', period: 5, color: '#e0762f', label: 'MA5' },
+  { key: 'ma20', period: 20, color: '#0e9c8c', label: 'MA20' },
+  { key: 'ma60', period: 60, color: '#8a5bd6', label: 'MA60' },
 ] as const;
+
+/** iPad 的 Safari 只有加前綴的全螢幕方法 */
+type WebkitElement = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> };
+type WebkitDocument = Document & {
+  webkitFullscreenElement?: Element;
+  webkitExitFullscreen?: () => Promise<void>;
+};
+
+const BB_COLOR = '#6b7892';
 
 type MaKey = (typeof MA_OPTIONS)[number]['key'];
 
@@ -81,12 +89,12 @@ interface HoverInfo {
 }
 
 const TIME_RANGES = [
-  { label: '1M', months: 1 },
-  { label: '3M', months: 3 },
-  { label: '6M', months: 6 },
-  { label: '1Y', months: 12 },
-  { label: '3Y', months: 36 },
-  { label: 'ALL', months: 'all' as const },
+  { label: '1 月', months: 1 },
+  { label: '3 月', months: 3 },
+  { label: '6 月', months: 6 },
+  { label: '1 年', months: 12 },
+  { label: '3 年', months: 36 },
+  { label: '全部', months: 'all' as const },
 ] as const;
 
 export function StockChart({
@@ -121,7 +129,8 @@ export function StockChart({
   const bbUpperSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const bbLowerSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
 
-  const priceLinesRef = useRef<IPriceLine[]>([]);
+  const priceLinesRef = useRef<{ series: ISeriesApi<'Candlestick' | 'Area'>; line: IPriceLine }[]>([]);
+  const showRecentRef = useRef(() => {});
   const dataRef = useRef<Candle[]>(data);
   dataRef.current = data;
   const fittedSeriesKeyRef = useRef<string | null>(null);
@@ -215,7 +224,7 @@ export function StockChart({
   const activeRsi = hover?.rsi ?? (activeCandle ? rsiMap.get(activeCandle.time) : undefined);
 
   // Toggle true Native Fullscreen + CSS Fullscreen
-  const toggleFullscreen = async (forceState?: boolean) => {
+  const toggleFullscreen = useCallback(async (forceState?: boolean) => {
     const nextState = forceState !== undefined ? forceState : !isFullscreen;
     if (nextState) {
       setIsFullscreen(true);
@@ -223,8 +232,8 @@ export function StockChart({
         const el = wrapperRef.current || document.documentElement;
         if (el.requestFullscreen) {
           await el.requestFullscreen();
-        } else if ((el as any).webkitRequestFullscreen) {
-          await (el as any).webkitRequestFullscreen();
+        } else if ((el as WebkitElement).webkitRequestFullscreen) {
+          await (el as WebkitElement).webkitRequestFullscreen?.();
         }
       } catch {
         // Fallback: CSS fixed inset-0 handles viewport expansion
@@ -235,22 +244,22 @@ export function StockChart({
         if (document.fullscreenElement && document.exitFullscreen) {
           await document.exitFullscreen();
         } else if (
-          (document as any).webkitFullscreenElement &&
-          (document as any).webkitExitFullscreen
+          (document as WebkitDocument).webkitFullscreenElement &&
+          (document as WebkitDocument).webkitExitFullscreen
         ) {
-          await (document as any).webkitExitFullscreen();
+          await (document as WebkitDocument).webkitExitFullscreen?.();
         }
       } catch {
         // Fallback
       }
     }
-  };
+  }, [isFullscreen]);
 
   // Sync state if user exits via browser native key (Esc, F11)
   useEffect(() => {
     const handleFsChange = () => {
       const isNative = Boolean(
-        document.fullscreenElement || (document as any).webkitFullscreenElement,
+        document.fullscreenElement || (document as WebkitDocument).webkitFullscreenElement,
       );
       if (!isNative && isFullscreen) {
         setIsFullscreen(false);
@@ -274,13 +283,13 @@ export function StockChart({
       autoSize: true,
       layout: {
         background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
+        textColor: isDark ? '#8b98b4' : '#5a6882',
         fontFamily:
           '-apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif',
       },
       grid: {
-        vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)' },
-        horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)' },
+        vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(12, 23, 51, 0.05)' },
+        horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(12, 23, 51, 0.05)' },
       },
       rightPriceScale: {
         borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)',
@@ -295,11 +304,11 @@ export function StockChart({
         mode: CrosshairMode.Normal,
         vertLine: {
           color: isDark ? 'rgba(255, 255, 255, 0.25)' : 'rgba(0, 0, 0, 0.18)',
-          labelBackgroundColor: '#0a84ff',
+          labelBackgroundColor: '#3a63e6',
         },
         horzLine: {
           color: isDark ? 'rgba(255, 255, 255, 0.25)' : 'rgba(0, 0, 0, 0.18)',
-          labelBackgroundColor: '#0a84ff',
+          labelBackgroundColor: '#3a63e6',
         },
       },
       handleScroll: {
@@ -312,24 +321,26 @@ export function StockChart({
     });
 
     const candle = chart.addCandlestickSeries({
-      upColor: '#30d158',
-      downColor: '#ff453a',
-      borderUpColor: '#30d158',
-      borderDownColor: '#ff453a',
-      wickUpColor: '#30d158',
-      wickDownColor: '#ff453a',
+      upColor: '#12a066',
+      downColor: '#dc4050',
+      borderUpColor: '#12a066',
+      borderDownColor: '#dc4050',
+      wickUpColor: '#12a066',
+      wickDownColor: '#dc4050',
     });
 
     const area = chart.addAreaSeries({
-      topColor: 'rgba(10, 132, 255, 0.35)',
-      bottomColor: 'rgba(10, 132, 255, 0.02)',
-      lineColor: '#0a84ff',
+      topColor: 'rgba(58, 99, 230, 0.24)',
+      bottomColor: 'rgba(58, 99, 230, 0)',
+      lineColor: '#3a63e6',
       lineWidth: 2,
     });
 
     const volume = chart.addHistogramSeries({
       priceFormat: { type: 'volume' },
       priceScaleId: '',
+      lastValueVisible: false,
+      priceLineVisible: false,
       color: '#475569',
     });
     volume.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
@@ -346,14 +357,14 @@ export function StockChart({
 
     // Bollinger Bands Lines
     bbUpperSeriesRef.current = chart.addLineSeries({
-      color: '#38bdf8',
+      color: '#6b7892',
       lineWidth: 1,
       lineStyle: LineStyle.Dotted,
       priceLineVisible: false,
       lastValueVisible: false,
     });
     bbLowerSeriesRef.current = chart.addLineSeries({
-      color: '#38bdf8',
+      color: '#6b7892',
       lineWidth: 1,
       lineStyle: LineStyle.Dotted,
       priceLineVisible: false,
@@ -413,6 +424,8 @@ export function StockChart({
       fittedSeriesKeyRef.current = null;
       setChartReady(false);
     };
+    // 圖表只建立一次，深淺色由下面的 effect 更新
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Dynamic ResizeObserver for responsive chart resizing
@@ -474,7 +487,7 @@ export function StockChart({
           chartRef.current?.applyOptions({ width: clientWidth, height: clientHeight });
         }
       }
-      chartRef.current?.timeScale().fitContent();
+      showRecentRef.current();
     }, 60);
     return () => clearTimeout(timer);
   }, [isFullscreen]);
@@ -542,7 +555,7 @@ export function StockChart({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullscreen, onResolutionChange, watchlist, symbol, onSelectSymbol]);
+  }, [isFullscreen, toggleFullscreen, onResolutionChange, watchlist, symbol, onSelectSymbol]);
 
   // Lock body scroll in fullscreen mode
   useEffect(() => {
@@ -560,11 +573,11 @@ export function StockChart({
     if (!chartRef.current) return;
     chartRef.current.applyOptions({
       layout: {
-        textColor: isDark ? '#a1a1aa' : '#6e6e73',
+        textColor: isDark ? '#8b98b4' : '#5a6882',
       },
       grid: {
-        vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)' },
-        horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)' },
+        vertLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(12, 23, 51, 0.05)' },
+        horzLines: { color: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(12, 23, 51, 0.05)' },
       },
       rightPriceScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)' },
       timeScale: { borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)' },
@@ -603,7 +616,7 @@ export function StockChart({
     const volumes = data.map((c) => ({
       time: c.time as unknown as UTCTimestamp,
       value: c.volume,
-      color: c.close >= c.open ? 'rgba(48, 209, 88, 0.45)' : 'rgba(255, 69, 58, 0.45)',
+      color: c.close >= c.open ? 'rgba(18, 160, 102, 0.4)' : 'rgba(220, 64, 80, 0.4)',
     }));
 
     if (chartType === 'candle') {
@@ -631,35 +644,34 @@ export function StockChart({
 
     // 52-week High/Low price reference lines
     const activeSeries = chartType === 'candle' ? candleSeries : areaSeries;
-    priceLinesRef.current.forEach((l) => activeSeries.removePriceLine(l));
+    // 切換圖表類型時，舊的線屬於另一條序列
+    priceLinesRef.current.forEach(({ series, line }) => series.removePriceLine(line));
     priceLinesRef.current = [];
+    const addPriceLine = (options: CreatePriceLineOptions) =>
+      priceLinesRef.current.push({ series: activeSeries, line: activeSeries.createPriceLine(options) });
 
     const high52 = fiftyTwoWeekHigh ?? quote?.fiftyTwoWeekHigh;
     const low52 = fiftyTwoWeekLow ?? quote?.fiftyTwoWeekLow;
 
     if (high52) {
-      priceLinesRef.current.push(
-        activeSeries.createPriceLine({
-          price: high52,
-          color: 'rgba(48, 209, 88, 0.6)',
-          lineStyle: LineStyle.Dashed,
-          lineWidth: 1,
-          axisLabelVisible: true,
-          title: '52W 高',
-        }),
-      );
+      addPriceLine({
+        price: high52,
+        color: 'rgba(18, 160, 102, 0.6)',
+        lineStyle: LineStyle.Dashed,
+        lineWidth: 1,
+        axisLabelVisible: true,
+        title: '一年高',
+      });
     }
     if (low52) {
-      priceLinesRef.current.push(
-        activeSeries.createPriceLine({
-          price: low52,
-          color: 'rgba(255, 69, 58, 0.6)',
-          lineStyle: LineStyle.Dashed,
-          lineWidth: 1,
-          axisLabelVisible: true,
-          title: '52W 低',
-        }),
-      );
+      addPriceLine({
+        price: low52,
+        color: 'rgba(220, 64, 80, 0.6)',
+        lineStyle: LineStyle.Dashed,
+        lineWidth: 1,
+        axisLabelVisible: true,
+        title: '一年低',
+      });
     }
 
     // Event Markers
@@ -682,7 +694,7 @@ export function StockChart({
     if (data.length > 0) {
       const seriesKey = `${data[0].time}|${resolution}|${chartType}`;
       if (fittedSeriesKeyRef.current !== seriesKey) {
-        chartRef.current?.timeScale().fitContent();
+        showRecentRef.current();
         fittedSeriesKeyRef.current = seriesKey;
       }
     }
@@ -702,6 +714,13 @@ export function StockChart({
     resolution,
   ]);
 
+  /** 剛打開時只看最近一段，K 線才看得清楚；日K 約一年，手機約半年 */
+  function showRecent() {
+    const bars = (containerRef.current?.clientWidth ?? 0) < 560 ? 125 : 250;
+    setRangeBars(data.length > bars ? bars : 'all');
+  }
+  showRecentRef.current = showRecent;
+
   function setRangeBars(bars: number | 'all') {
     const chart = chartRef.current;
     if (!chart || data.length === 0) return;
@@ -715,492 +734,249 @@ export function StockChart({
     chart.timeScale().setVisibleLogicalRange(range);
   }
 
+  const typeToggle = (
+    <div className="segment shrink-0" role="group" aria-label="圖表類型">
+      {(
+        [
+          ['candle', 'K 線', CandlestickChart],
+          ['area', '走勢', LineChartIcon],
+        ] as const
+      ).map(([key, label, Icon]) => (
+        <button
+          key={key}
+          type="button"
+          aria-pressed={chartType === key}
+          onClick={() => setChartType(key)}
+          className={cn(
+            'segment-item inline-flex items-center gap-1',
+            chartType === key && 'segment-item-on',
+          )}
+        >
+          <Icon className="h-3.5 w-3.5" aria-hidden />
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const indicators = (
+    <div className="flex shrink-0 items-center" role="group" aria-label="技術指標">
+      {MA_OPTIONS.map((m) => (
+        <IndicatorToggle
+          key={m.key}
+          label={`${m.period} 均`}
+          title={`${m.period} 根 K 線的移動平均`}
+          color={m.color}
+          on={enabledMA[m.key]}
+          onClick={() => setEnabledMA((s) => ({ ...s, [m.key]: !s[m.key] }))}
+        />
+      ))}
+      <IndicatorToggle
+        label="布林"
+        title="布林通道：20 均線上下兩個標準差"
+        color={BB_COLOR}
+        on={enabledBB}
+        onClick={() => setEnabledBB((v) => !v)}
+      />
+    </div>
+  );
+
+  // 資料長度不夠的範圍按了和「全部」一樣，就不列出來
+  const ranges = (
+    <div className="flex shrink-0 items-center" role="group" aria-label="顯示範圍">
+      {TIME_RANGES.filter((x) => x.months === 'all' || x.months * barsPerMonth < data.length).map(
+        (x) => (
+          <button
+            key={x.label}
+            type="button"
+            onClick={() => setRangeBars(x.months === 'all' ? 'all' : x.months * barsPerMonth)}
+            className="whitespace-nowrap rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 transition-colors hover:bg-slate-900/[0.06] hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100"
+          >
+            {x.label}
+          </button>
+        ),
+      )}
+    </div>
+  );
+
+  // 游標所在（沒有時為最新一根）的數值，放在圖外面，不遮住 K 線
+  const readout = activeCandle && (
+    <p className="num flex flex-wrap items-baseline gap-x-3 gap-y-0.5 font-num text-xs text-slate-500 dark:text-zinc-400">
+      <span className="font-semibold text-slate-900 dark:text-zinc-100">{activeCandle.time}</span>
+      <Value label="開">{formatNumber(activeCandle.open)}</Value>
+      <Value label="高">{formatNumber(activeCandle.high)}</Value>
+      <Value label="低">{formatNumber(activeCandle.low)}</Value>
+      <Value label="收">{formatNumber(activeCandle.close)}</Value>
+      <span className={cn('font-semibold', changeColor(candleChange))}>
+        {formatPercent(candleChangePercent)}
+      </span>
+      <Value label="量">{formatLarge(activeCandle.volume)}</Value>
+      {MA_OPTIONS.map((m) =>
+        enabledMA[m.key] && activeMa[m.key] != null ? (
+          <Value key={m.key} label={`${m.period} 均`} color={m.color}>
+            {formatNumber(activeMa[m.key]!)}
+          </Value>
+        ) : null,
+      )}
+      {enabledBB && activeBb && (
+        <Value label="布林" color={BB_COLOR}>
+          {formatNumber(activeBb.lower)}–{formatNumber(activeBb.upper)}
+        </Value>
+      )}
+      {activeRsi != null && (
+        <Value label="RSI">
+          {activeRsi.toFixed(0)}
+          {activeRsi >= 70 ? '（偏熱）' : activeRsi <= 30 ? '（偏冷）' : ''}
+        </Value>
+      )}
+    </p>
+  );
+
   return (
     <div
       ref={wrapperRef}
-      className={cn(
-        'relative transition-all',
+      className={
         isFullscreen
-          ? 'fixed inset-0 z-50 flex flex-col bg-white dark:bg-zinc-950 text-ink dark:text-zinc-100 select-none overflow-hidden h-screen w-screen'
-          : 'w-full',
-      )}
+          ? 'fixed inset-0 z-50 flex h-screen w-screen flex-col overflow-hidden bg-white dark:bg-zinc-950'
+          : 'w-full'
+      }
     >
-      {/* ── FULLSCREEN TOP PRO BAR (Ultra-compact 44px) ── */}
       {isFullscreen ? (
-        <header className="h-11 sm:h-12 px-3 sm:px-4 border-b border-black/10 dark:border-white/10 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
-          {/* Left: Stock Identity & Real-time Quote */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <div className="flex items-baseline gap-1.5 sm:gap-2">
-              <span className="font-mono text-lg sm:text-xl font-black tracking-tight text-ink dark:text-zinc-100">
-                {symbol || 'MARKET'}
-              </span>
-              {(name || quote?.name) && (
-                <span className="hidden md:inline-block text-xs font-medium text-ink-mute dark:text-zinc-400 max-w-[120px] lg:max-w-[180px] truncate">
-                  {name || quote?.name}
-                </span>
-              )}
-              <span className="chip text-[10px] font-mono shrink-0 py-0.5">
-                {quote?.exchangeName || 'TWSE'} · {quote?.currency || 'TWD'}
-              </span>
-            </div>
-
+        <header className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-slate-200/80 px-4 py-2 dark:border-zinc-800">
+          <p className="num flex min-w-0 items-baseline gap-2 font-num">
+            <span className="truncate text-base font-bold text-slate-900 dark:text-zinc-100">
+              {name ?? symbol}
+            </span>
             {quote && (
-              <div className="flex items-baseline gap-1.5 pl-2 sm:pl-3 border-l border-black/10 dark:border-white/10">
-                <span className="font-mono text-base sm:text-lg font-black text-ink dark:text-zinc-100 num">
+              <>
+                <span className="text-base font-bold text-slate-900 dark:text-zinc-100">
                   {formatNumber(quote.price)}
                 </span>
-                <span
-                  className={cn(
-                    'flex items-center gap-0.5 font-mono text-xs font-bold num px-1.5 py-0.5 rounded-md',
-                    quote.change > 0
-                      ? 'bg-emerald-500/10 text-up dark:bg-emerald-500/20'
-                      : quote.change < 0
-                      ? 'bg-rose-500/10 text-down dark:bg-rose-500/20'
-                      : 'bg-black/5 text-ink-mute dark:bg-white/10 dark:text-zinc-400',
-                  )}
-                >
-                  {quote.change > 0 ? (
-                    <TrendingUp className="h-3 w-3" />
-                  ) : quote.change < 0 ? (
-                    <TrendingDown className="h-3 w-3" />
-                  ) : null}
-                  {quote.change > 0 ? '+' : ''}
-                  {formatNumber(quote.change)} ({formatPercent(quote.changePercent)})
+                <span className={cn('text-xs font-semibold', changeColor(quote.change))}>
+                  {formatPercent(quote.changePercent)}
                 </span>
-              </div>
+              </>
             )}
-          </div>
-
-          {/* Right: Quick Switchers, Indicators, Timeframes, Actions */}
-          <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none py-0.5">
-            {/* Quick Watchlist switch chips */}
-            {watchlist && watchlist.length > 0 && onSelectSymbol && (
-              <div className="hidden lg:flex items-center gap-1 pl-2 border-l border-black/10 dark:border-white/10 max-w-[240px] xl:max-w-[340px] overflow-x-auto scrollbar-none">
-                {watchlist.slice(0, 8).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => onSelectSymbol(s)}
-                    className={cn(
-                      'rounded-md px-2 py-0.5 text-xs font-mono font-semibold transition shrink-0',
-                      symbol === s
-                        ? 'bg-brand text-white shadow-xs'
-                        : 'border border-black/10 bg-white/70 text-ink-soft hover:bg-white dark:border-white/10 dark:bg-zinc-800/70 dark:text-zinc-300 dark:hover:bg-zinc-800',
-                    )}
-                  >
-                    {s}
-                  </button>
+          </p>
+          <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
+            {watchlist && watchlist.length > 1 && onSelectSymbol && (
+              <select
+                aria-label="切換自選股"
+                value={symbol && watchlist.includes(symbol) ? symbol : ''}
+                onChange={(e) => onSelectSymbol(e.target.value)}
+                className="input w-auto shrink-0 py-1 text-xs"
+              >
+                {(!symbol || !watchlist.includes(symbol)) && <option value="">自選股</option>}
+                {watchlist.map((s) => (
+                  <option key={s}>{s}</option>
                 ))}
-              </div>
+              </select>
             )}
-
-            {/* Resolution Picker (1D / 1W / 1M) */}
             {onResolutionChange && (
-              <div className="inline-flex rounded-lg border border-black/10 bg-white/70 p-0.5 text-xs dark:border-white/10 dark:bg-zinc-800/70">
-                {(['1D', '1W', '1M'] as const).map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => onResolutionChange(r)}
-                    className={cn(
-                      'rounded-md px-2 py-0.5 font-medium transition',
-                      resolution === r
-                        ? 'bg-brand text-white shadow-xs font-semibold'
-                        : 'text-ink-soft hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/5',
-                    )}
-                    title={`切換至 ${r === '1D' ? '日K (按鍵 1)' : r === '1W' ? '週K (按鍵 2)' : '月K (按鍵 3)'}`}
-                  >
-                    {r === '1D' ? '日K' : r === '1W' ? '週K' : '月K'}
-                  </button>
-                ))}
-              </div>
+              <ResolutionSegment value={resolution} onChange={onResolutionChange} />
             )}
-
-            {/* Chart Type Toggle */}
-            <div className="inline-flex rounded-lg border border-black/10 bg-white/70 p-0.5 text-xs dark:border-white/10 dark:bg-zinc-800/70">
-              <button
-                type="button"
-                onClick={() => setChartType('candle')}
-                className={cn(
-                  'flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition',
-                  chartType === 'candle'
-                    ? 'bg-brand text-white shadow-xs'
-                    : 'text-ink-soft hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/5',
-                )}
-                title="K 線圖 (Candlestick)"
-              >
-                <CandlestickChart className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">K 線</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartType('area')}
-                className={cn(
-                  'flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition',
-                  chartType === 'area'
-                    ? 'bg-brand text-white shadow-xs'
-                    : 'text-ink-soft hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/5',
-                )}
-                title="折線走勢圖 (Area)"
-              >
-                <LineChartIcon className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">走勢</span>
-              </button>
-            </div>
-
-            {/* Indicators */}
-            <div className="hidden sm:flex items-center gap-1">
-              {MA_OPTIONS.map((m) => (
-                <button
-                  key={m.key}
-                  type="button"
-                  onClick={() => setEnabledMA((s) => ({ ...s, [m.key]: !s[m.key] }))}
-                  className={cn(
-                    'chip cursor-pointer text-xs font-semibold py-0.5 transition',
-                    enabledMA[m.key] ? 'text-white' : 'hover:bg-black/[0.04] dark:hover:bg-white/5',
-                  )}
-                  style={
-                    enabledMA[m.key]
-                      ? { backgroundColor: m.color, borderColor: m.color }
-                      : { color: m.color }
-                  }
-                >
-                  {m.label}
-                </button>
-              ))}
-              <button
-                type="button"
-                onClick={() => setEnabledBB((v) => !v)}
-                className={cn(
-                  'chip cursor-pointer text-xs font-semibold py-0.5 transition',
-                  enabledBB
-                    ? 'bg-sky-500 text-white border-sky-500'
-                    : 'text-sky-600 hover:bg-black/[0.04] dark:text-sky-400 dark:hover:bg-white/5',
-                )}
-                title="布林通道 (20, 2σ)"
-              >
-                BB
-              </button>
-            </div>
-
-            {/* Time Range Selector */}
-            <div className="hidden md:inline-flex overflow-hidden rounded-lg border border-black/10 bg-white/70 text-xs dark:border-white/10 dark:bg-zinc-800/70">
-              {TIME_RANGES.map((x) => {
-                const bars = x.months === 'all' ? 'all' : x.months * barsPerMonth;
-                return (
-                  <button
-                    key={x.label}
-                    type="button"
-                    onClick={() => setRangeBars(bars)}
-                    className="px-2 py-1 font-medium text-ink-soft transition hover:bg-black/[0.04] dark:text-zinc-300 dark:hover:bg-white/5"
-                  >
-                    {x.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Fit Content Action */}
-            <button
-              type="button"
-              onClick={() => chartRef.current?.timeScale().fitContent()}
-              className="flex items-center gap-1 rounded-lg border border-black/10 bg-white/70 px-2 py-1 text-xs font-medium text-ink-soft shadow-xs transition hover:bg-white dark:border-white/10 dark:bg-zinc-800/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              title="最適縮放 (快捷鍵 F)"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">最適化</span>
-              <kbd className="hidden xl:inline rounded bg-black/5 px-1 py-0.5 text-[10px] text-ink-mute dark:bg-white/10 dark:text-zinc-400">
-                F
-              </kbd>
-            </button>
-
-            {/* Exit Fullscreen Action */}
-            <button
-              type="button"
-              onClick={() => toggleFullscreen(false)}
-              className="flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 px-2.5 py-1 text-xs font-bold transition shadow-xs"
-              title="退出全螢幕 (快捷鍵 Esc)"
-            >
-              <Minimize2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">退出</span>
-              <kbd className="rounded bg-rose-600/10 dark:bg-rose-400/20 px-1 py-0.5 text-[10px]">
-                Esc
-              </kbd>
-            </button>
+            {typeToggle}
+            {indicators}
+            {ranges}
           </div>
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen(false)}
+            className="btn shrink-0"
+            aria-label="離開全螢幕"
+            title="Esc 離開、F 顯示全部、1/2/3 切換週期、左右鍵切換自選股"
+          >
+            <Minimize2 className="h-4 w-4" aria-hidden />
+            離開
+          </button>
         </header>
       ) : (
-        /* ── STANDARD MODE TOOLBAR ── */
-        <div className="mb-2 sm:mb-4 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
-          <div className="flex overflow-x-auto no-scrollbar items-center gap-1.5 sm:gap-2 min-w-0 max-w-full pb-0.5">
-            {/* Chart Type Toggle */}
-            <div className="inline-flex rounded-lg border border-black/10 bg-white/70 p-0.5 text-xs dark:border-white/10 dark:bg-zinc-800/70 shrink-0">
-              <button
-                type="button"
-                onClick={() => setChartType('candle')}
-                className={cn(
-                  'flex items-center gap-1 rounded-md px-2 sm:px-2.5 py-1 font-medium transition touch-action-manipulation',
-                  chartType === 'candle'
-                    ? 'bg-brand text-white shadow-xs'
-                    : 'text-ink-soft hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/5',
-                )}
-                title="K 線圖 (Candlestick)"
-              >
-                <CandlestickChart className="h-3.5 w-3.5" />
-                <span>K 線</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setChartType('area')}
-                className={cn(
-                  'flex items-center gap-1 rounded-md px-2 sm:px-2.5 py-1 font-medium transition touch-action-manipulation',
-                  chartType === 'area'
-                    ? 'bg-brand text-white shadow-xs'
-                    : 'text-ink-soft hover:bg-black/5 dark:text-zinc-300 dark:hover:bg-white/5',
-                )}
-                title="折線走勢圖 (Area)"
-              >
-                <LineChartIcon className="h-3.5 w-3.5" />
-                <span>走勢</span>
-              </button>
-            </div>
-
-            <div className="h-4 w-px bg-black/10 dark:bg-white/10 shrink-0" />
-
-            {/* Technical Indicator Chips */}
-            {MA_OPTIONS.map((m) => (
-              <button
-                key={m.key}
-                type="button"
-                onClick={() => setEnabledMA((s) => ({ ...s, [m.key]: !s[m.key] }))}
-                className={cn(
-                  'chip cursor-pointer text-xs font-semibold transition shrink-0 touch-action-manipulation',
-                  enabledMA[m.key] ? 'text-white' : 'hover:bg-black/[0.04] dark:hover:bg-white/5',
-                )}
-                style={
-                  enabledMA[m.key]
-                    ? { backgroundColor: m.color, borderColor: m.color }
-                    : { color: m.color }
-                }
-              >
-                {m.label}
-              </button>
-            ))}
-
-            {/* Bollinger Bands Toggle */}
-            <button
-              type="button"
-              onClick={() => setEnabledBB((v) => !v)}
-              className={cn(
-                'chip cursor-pointer text-xs font-semibold transition shrink-0 touch-action-manipulation',
-                enabledBB
-                  ? 'bg-sky-500 text-white border-sky-500'
-                  : 'text-sky-600 hover:bg-black/[0.04] dark:text-sky-400 dark:hover:bg-white/5',
-              )}
-              title="布林通道 (20, 2σ)"
-            >
-              BB
-            </button>
+        <div className="mb-2 flex items-center gap-2">
+          <div className="no-scrollbar flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+            {typeToggle}
+            {indicators}
+            {ranges}
           </div>
-
-          {/* Time Range Selector & Fullscreen Toggle */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <div className="inline-flex overflow-hidden rounded-lg border border-black/10 bg-white/70 text-xs dark:border-white/10 dark:bg-zinc-800/70">
-              {TIME_RANGES.map((x) => {
-                const bars = x.months === 'all' ? 'all' : x.months * barsPerMonth;
-                return (
-                  <button
-                    key={x.label}
-                    type="button"
-                    onClick={() => setRangeBars(bars)}
-                    className="px-2 sm:px-3 py-1 sm:py-1.5 font-medium text-ink-soft transition hover:bg-black/[0.04] dark:text-zinc-300 dark:hover:bg-white/5 touch-action-manipulation"
-                  >
-                    {x.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => toggleFullscreen(true)}
-              className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-black/10 bg-white/70 text-ink-soft shadow-xs transition hover:bg-white hover:text-brand dark:border-white/10 dark:bg-zinc-800/70 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-brand touch-action-manipulation"
-              title="全螢幕檢視 (TradingView 模式)"
-              aria-label="全螢幕檢視"
-            >
-              <Maximize2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen(true)}
+            className="btn-icon self-start"
+            title="全螢幕"
+            aria-label="全螢幕看圖"
+          >
+            <Maximize2 className="h-4 w-4" />
+          </button>
         </div>
       )}
 
-      {/* ── CHART CANVAS AREA ── */}
-      <div
-        className={cn(
-          'relative w-full',
-          isFullscreen ? 'flex-1 min-h-0 h-full overflow-hidden' : '',
-        )}
-      >
+      <div className={cn('min-h-[2.25rem]', isFullscreen && 'px-4 pt-2')}>{readout}</div>
+
+      <div className={cn('relative w-full', isFullscreen && 'min-h-0 flex-1')}>
         <div
           ref={containerRef}
-          className="w-full h-full transition-all"
+          className="w-full"
           style={{ height: isFullscreen ? '100%' : `${height}px` }}
         />
-
-        {/* ── TRADINGVIEW-STYLE INLINE FLOATING LEGEND (Zero vertical space wasted) ── */}
-        {isFullscreen && (
-          <>
-            <div className="pointer-events-none absolute left-3 top-2.5 z-10 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-ink/80 dark:text-zinc-300 select-none backdrop-blur-xs px-2 py-1 rounded-md bg-white/40 dark:bg-zinc-900/40">
-              <span className="font-semibold text-ink dark:text-zinc-100 flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                {activeCandle ? activeCandle.time : '—'}
-              </span>
-
-              {activeCandle && (
-                <>
-                  <span>
-                    開 <span className="font-semibold text-ink dark:text-zinc-100">{formatNumber(activeCandle.open)}</span>
-                  </span>
-                  <span>
-                    高 <span className="font-semibold text-up">{formatNumber(activeCandle.high)}</span>
-                  </span>
-                  <span>
-                    低 <span className="font-semibold text-down">{formatNumber(activeCandle.low)}</span>
-                  </span>
-                  <span>
-                    收{' '}
-                    <span className={cn('font-semibold', candleChange >= 0 ? 'text-up' : 'text-down')}>
-                      {formatNumber(activeCandle.close)}
-                    </span>
-                  </span>
-                  <span className={cn('font-semibold', candleChange >= 0 ? 'text-up' : 'text-down')}>
-                    {candleChange >= 0 ? '+' : ''}
-                    {formatNumber(candleChange)} ({candleChangePercent >= 0 ? '+' : ''}
-                    {candleChangePercent.toFixed(2)}%)
-                  </span>
-                  <span className="text-ink-mute dark:text-zinc-400">
-                    量 <span className="font-semibold text-ink dark:text-zinc-200">{formatVolume(activeCandle.volume)}</span>
-                  </span>
-                </>
-              )}
-
-              {/* Indicator values */}
-              {MA_OPTIONS.map((m) =>
-                enabledMA[m.key] && activeMa[m.key] != null ? (
-                  <span key={m.key} style={{ color: m.color }} className="font-semibold">
-                    {m.label} {formatNumber(activeMa[m.key]!)}
-                  </span>
-                ) : null,
-              )}
-
-              {enabledBB && activeBb && (
-                <span className="text-sky-500 dark:text-sky-400 font-semibold">
-                  BB {formatNumber(activeBb.lower)}~{formatNumber(activeBb.upper)}
-                </span>
-              )}
-
-              {activeRsi != null && (
-                <span
-                  className={cn(
-                    'rounded px-1.5 py-0.5 text-[11px] font-semibold',
-                    activeRsi >= 70
-                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                      : activeRsi <= 30
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-black/5 text-ink-mute dark:bg-white/10 dark:text-zinc-400',
-                  )}
-                >
-                  RSI(14) {activeRsi.toFixed(1)}
-                </span>
-              )}
-            </div>
-
-            {/* Top-Right keyboard helper pill */}
-            <div className="pointer-events-none absolute right-3 top-2.5 z-10 hidden xl:flex items-center gap-2.5 text-[11px] text-ink-mute dark:text-zinc-400 font-sans select-none backdrop-blur-xs px-2 py-1 rounded-md bg-white/40 dark:bg-zinc-900/40">
-              <span className="flex items-center gap-1">
-                <kbd className="rounded bg-black/5 dark:bg-white/10 px-1 py-0.5 font-mono text-[10px]">Esc</kbd> 退出
-              </span>
-              <span className="flex items-center gap-1">
-                <kbd className="rounded bg-black/5 dark:bg-white/10 px-1 py-0.5 font-mono text-[10px]">F</kbd> 最適縮放
-              </span>
-              {onResolutionChange && (
-                <span className="flex items-center gap-1">
-                  <kbd className="rounded bg-black/5 dark:bg-white/10 px-1 py-0.5 font-mono text-[10px]">1/2/3</kbd> 週期
-                </span>
-              )}
-              {watchlist && watchlist.length > 1 && onSelectSymbol && (
-                <span className="flex items-center gap-1">
-                  <kbd className="rounded bg-black/5 dark:bg-white/10 px-1 py-0.5 font-mono text-[10px]">←/→</kbd> 切換標的
-                </span>
-              )}
-            </div>
-          </>
-        )}
-
-        {/* Hover Info Tooltip (Rendered only in Standard Mode) */}
-        {!isFullscreen && hover && (
-          <div className="pointer-events-none absolute left-3 top-3 z-10 rounded-xl border border-black/10 bg-white/95 px-4 py-3 text-[13px] text-ink-soft shadow-pop backdrop-blur-xl dark:border-white/10 dark:bg-zinc-900/95 dark:text-zinc-300">
-            <div className="mb-1.5 font-mono text-sm font-semibold text-ink dark:text-zinc-100 flex items-center justify-between gap-4">
-              <span>{hover.candle.time}</span>
-              {hover.rsi != null && (
-                <span
-                  className={cn(
-                    'rounded px-1.5 py-0.5 text-xs font-semibold',
-                    hover.rsi >= 70
-                      ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                      : hover.rsi <= 30
-                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                      : 'bg-black/5 text-ink-mute dark:bg-white/10 dark:text-zinc-400',
-                  )}
-                >
-                  RSI(14): {hover.rsi.toFixed(1)}
-                </span>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-x-6 gap-y-1 font-mono text-xs">
-              <span>
-                開盤 <span className="ml-1 font-semibold text-ink dark:text-zinc-100">{formatNumber(hover.candle.open)}</span>
-              </span>
-              <span>
-                最高 <span className="ml-1 font-semibold text-up">{formatNumber(hover.candle.high)}</span>
-              </span>
-              <span>
-                收盤{' '}
-                <span
-                  className={cn(
-                    'ml-1 font-semibold',
-                    hover.candle.close >= hover.candle.open ? 'text-up' : 'text-down',
-                  )}
-                >
-                  {formatNumber(hover.candle.close)}
-                </span>
-              </span>
-              <span>
-                最低 <span className="ml-1 font-semibold text-down">{formatNumber(hover.candle.low)}</span>
-              </span>
-              <span className="col-span-2">
-                成交量{' '}
-                <span className="ml-1 font-semibold text-ink dark:text-zinc-100">
-                  {formatVolume(hover.candle.volume)}
-                </span>
-              </span>
-              {MA_OPTIONS.map((m) =>
-                enabledMA[m.key] && hover.ma[m.key] != null ? (
-                  <span key={m.key} style={{ color: m.color }} className="font-semibold">
-                    {m.label} {formatNumber(hover.ma[m.key]!)}
-                  </span>
-                ) : null,
-              )}
-              {enabledBB && hover.bbUpper != null && hover.bbLower != null && (
-                <span className="col-span-2 text-sky-500 dark:text-sky-400 font-semibold">
-                  BB軌: {formatNumber(hover.bbLower)} ~ {formatNumber(hover.bbUpper)}
-                </span>
-              )}
-            </div>
-          </div>
-        )}
       </div>
     </div>
+  );
+}
+
+function IndicatorToggle({
+  label,
+  title,
+  color,
+  on,
+  onClick,
+}: {
+  label: string;
+  title: string;
+  color: string;
+  on: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-pressed={on}
+      onClick={onClick}
+      className={cn(
+        'inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-xs font-semibold transition-colors hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.08]',
+        on ? 'text-slate-900 dark:text-zinc-100' : 'text-slate-500 dark:text-zinc-400',
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn('h-[3px] w-3 rounded-full', !on && 'opacity-30')}
+        style={{ backgroundColor: color }}
+      />
+      {label}
+    </button>
+  );
+}
+
+function Value({
+  label,
+  color,
+  children,
+}: {
+  label: string;
+  color?: string;
+  children: ReactNode;
+}) {
+  return (
+    <span className="inline-flex items-baseline gap-1">
+      {color && (
+        <span
+          aria-hidden
+          className="h-[3px] w-3 self-center rounded-full"
+          style={{ backgroundColor: color }}
+        />
+      )}
+      {label}
+      <span className="font-semibold text-slate-900 dark:text-zinc-100">{children}</span>
+    </span>
   );
 }
 
@@ -1282,11 +1058,4 @@ function computeRSIMap(data: Candle[], period = 14): Map<string, number> {
   }
 
   return map;
-}
-
-function formatVolume(v: number): string {
-  if (v >= 1e9) return (v / 1e9).toFixed(2) + 'B';
-  if (v >= 1e6) return (v / 1e6).toFixed(2) + 'M';
-  if (v >= 1e3) return (v / 1e3).toFixed(2) + 'K';
-  return v.toString();
 }

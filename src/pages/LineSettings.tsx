@@ -1,671 +1,465 @@
-import { useState, useEffect } from 'react';
-import {
-  Bell,
-  MessageSquare,
-  ExternalLink,
-  Send,
-  RefreshCw,
-  Plus,
-  Trash2,
-  Play,
-} from 'lucide-react';
-import { useAuthStore } from '@/store/useAuthStore';
-import { useStockStore } from '@/store/useStockStore';
-import { apiClient } from '@/services/api';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { X } from 'lucide-react';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { PageHeader } from '@/components/ui/PageHeader';
+import { SymbolSearchInput } from '@/components/ui/SymbolSearchInput';
+import { Toggle } from '@/components/ui/Toggle';
+import { formatNumber } from '@/lib/format';
+import { useTwMarket } from '@/lib/hooks/useTwMarket';
 import { useToast } from '@/lib/toast';
-import { cn } from '@/lib/cn';
+import { apiClient, apiErrorMessage } from '@/services/api';
+import { useAuthStore } from '@/store/useAuthStore';
+import { useStockStore, type LinePrefs } from '@/store/useStockStore';
 
 const LINE_FRIEND_URL =
   import.meta.env.VITE_LINE_FRIEND_URL ?? 'https://line.me/R/ti/p/@stockledgery';
 
-interface PriceAlertItem {
+type Direction = 'ABOVE' | 'BELOW' | 'PCT_UP' | 'PCT_DOWN';
+
+interface PriceAlert {
   id: string;
   symbol: string;
-  direction: 'ABOVE' | 'BELOW' | 'PCT_UP' | 'PCT_DOWN';
-  threshold: number;
+  direction: Direction;
+  threshold: number | string;
   isActive: boolean;
-  lastFiredAt: string | null;
-  createdAt: string;
 }
+
+const DIRECTIONS: Record<Direction, { label: string; unit: string }> = {
+  ABOVE: { label: '漲到', unit: '元' },
+  BELOW: { label: '跌到', unit: '元' },
+  PCT_UP: { label: '單日上漲', unit: '%' },
+  PCT_DOWN: { label: '單日下跌', unit: '%' },
+};
+
+const BIND_ERRORS: Record<string, string> = {
+  auth_denied: '你取消了 LINE 授權，沒有綁定。',
+  state_expired: 'LINE 授權逾時，請再綁定一次。',
+  token_exchange_failed: 'LINE 沒有回應，請稍後再試。',
+  line_already_bound: '這個 LINE 已經綁在另一個帳號，請先在那個帳號解除。',
+};
+
+const errorText = (err: unknown, fallback: string) => apiErrorMessage(err) ?? fallback;
 
 export function LineSettings() {
   const user = useAuthStore((s) => s.user);
-  const bindLine = useAuthStore((s) => s.bindLine);
+  const refreshProfile = useAuthStore((s) => s.refreshProfile);
   const unbindLine = useAuthStore((s) => s.unbindLine);
-  const linePrefs = useStockStore((s) => s.linePrefs);
-  const setLinePrefs = useStockStore((s) => s.setLinePrefs);
+  const prefs = useStockStore((s) => s.linePrefs);
+  const setPrefs = useStockStore((s) => s.setLinePrefs);
+  const qc = useQueryClient();
   const toast = useToast();
+  const [params, setParams] = useSearchParams();
 
-  const [testing, setTesting] = useState(false);
-  const [triggeringDaily, setTriggeringDaily] = useState(false);
-  const [connecting, setConnecting] = useState(false);
+  const [webhookDraft, setWebhookDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirmUnbind, setConfirmUnbind] = useState(false);
 
-  // Webhook
-  const [webhookUrl, setWebhookUrl] = useState('');
-  const [savingWebhook, setSavingWebhook] = useState(false);
+  const remote = useQuery({
+    queryKey: ['line-prefs', user?.id],
+    queryFn: async () => {
+      const data = (await apiClient.get('/line/prefs')).data.data as LinePrefs & {
+        webhookUrl?: string | null;
+      };
+      setPrefs({
+        priceAlert: Boolean(data.priceAlert),
+        dailySummary: Boolean(data.dailySummary),
+        tradeConfirm: Boolean(data.tradeConfirm),
+      });
+      return { webhookUrl: data.webhookUrl ?? '' };
+    },
+    enabled: !!user,
+  });
 
-  // Price Alerts
-  const [alerts, setAlerts] = useState<PriceAlertItem[]>([]);
-  const [newSymbol, setNewSymbol] = useState('');
-  const [newDirection, setNewDirection] = useState<'ABOVE' | 'BELOW'>('ABOVE');
-  const [newThreshold, setNewThreshold] = useState('');
-  const [creatingAlert, setCreatingAlert] = useState(false);
-
+  const savedWebhook = remote.data?.webhookUrl ?? '';
+  const webhook = webhookDraft ?? savedWebhook;
   const bound = !!user?.lineUserId;
-  const hasAnyChannel = bound || Boolean(webhookUrl.trim());
+  const hasChannel = bound || savedWebhook !== '';
 
+  // 從 LINE 授權頁回來：顯示結果，並把網址上的參數清掉
+  const bindResult = params.get('bound');
+  const bindError = params.get('error');
   useEffect(() => {
-    if (user) {
-      loadPrefs();
-      loadAlerts();
+    if (!bindResult && !bindError) return;
+    if (bindError) toast.error(BIND_ERRORS[bindError] ?? 'LINE 綁定沒有成功，請再試一次。');
+    else {
+      toast.success('LINE 已綁定');
+      void refreshProfile().catch(() => {});
     }
-  }, [user]);
+    setParams({}, { replace: true });
+  }, [bindResult, bindError, refreshProfile, setParams, toast]);
 
-  async function loadPrefs() {
-    try {
-      const res = await apiClient.get('/line/prefs');
-      if (res.data?.success && res.data.data) {
-        const d = res.data.data;
-        if (d.webhookUrl) setWebhookUrl(d.webhookUrl);
-        setLinePrefs({
-          priceAlert: Boolean(d.priceAlert),
-          dailySummary: Boolean(d.dailySummary),
-          tradeConfirm: Boolean(d.tradeConfirm),
-        });
+  const run = useCallback(
+    async (key: string, action: () => Promise<void>, fallback: string) => {
+      setBusy(key);
+      try {
+        await action();
+      } catch (err) {
+        toast.error(errorText(err, fallback));
+      } finally {
+        setBusy(null);
       }
-    } catch {}
-  }
+    },
+    [toast],
+  );
 
-  async function loadAlerts() {
-    try {
-      const res = await apiClient.get('/line/alerts');
-      if (res.data?.success && Array.isArray(res.data.data)) {
-        setAlerts(res.data.data);
-      }
-    } catch {}
-  }
-
-  async function handleStartBind() {
-    if (!user) {
-      toast.error('請先登入帳號');
-      return;
-    }
-
-    setConnecting(true);
-    try {
-      const res = await apiClient.get('/line/oauth/start');
-      const data = res.data?.data;
-
-      if (data?.mock) {
-        bindLine(
-          'U_MOCK_' + Math.random().toString(36).slice(2, 8).toUpperCase(),
-          '測試用戶 (LINE)',
-        );
-        toast.success('已啟用模擬綁定模式');
-      } else if (data?.authorizeUrl) {
-        window.location.href = data.authorizeUrl;
-      }
-    } catch (err: any) {
-      toast.error(
-        `無法發起 LINE 綁定：${err?.response?.data?.error?.message || err.message}`,
-      );
-    } finally {
-      setConnecting(false);
-    }
-  }
-
-  async function handleUnbind() {
-    const ok = window.confirm(
-      '確定解除 LINE 帳號綁定？解除後將不再接收收盤推播報告。',
+  const bind = () =>
+    run(
+      'bind',
+      async () => {
+        const data = (await apiClient.get('/line/oauth/start')).data.data;
+        if (data.mock) {
+          await refreshProfile();
+          toast.success('開發環境：已用測試帳號綁定');
+        } else window.location.href = data.authorizeUrl;
+      },
+      '無法開啟 LINE 授權頁，請稍後再試',
     );
-    if (!ok) return;
 
+  const unbind = () =>
+    run(
+      'bind',
+      async () => {
+        await apiClient.delete('/line/binding');
+        unbindLine();
+        toast.success('已解除 LINE 綁定');
+      },
+      '解除綁定沒有成功，請稍後再試',
+    );
+
+  const saveWebhook = () =>
+    run(
+      'webhook',
+      async () => {
+        const webhookUrl = webhook.trim();
+        await apiClient.put('/line/prefs', { webhookUrl });
+        qc.setQueryData(['line-prefs', user?.id], { webhookUrl });
+        setWebhookDraft(null);
+        toast.success(webhookUrl ? '網址已儲存' : '已移除這個管道');
+      },
+      '網址沒有存到，請稍後再試',
+    );
+
+  const sendTest = () =>
+    run(
+      'test',
+      async () => {
+        const res = (await apiClient.post('/line/test')).data;
+        if (res.success) toast.success('測試訊息已送出');
+        else toast.error(res.data?.message ?? '測試訊息沒有送出');
+      },
+      '測試訊息沒有送出，請稍後再試',
+    );
+
+  const sendSummary = () =>
+    run(
+      'summary',
+      async () => {
+        await apiClient.post('/line/trigger-daily');
+        toast.success('今天的摘要已送出');
+      },
+      '摘要沒有送出，請稍後再試',
+    );
+
+  async function changePref(patch: Partial<LinePrefs>) {
+    const before = prefs;
+    setPrefs(patch);
     try {
-      await apiClient.delete('/line/binding');
-      unbindLine();
-      toast.success('已成功解除 LINE 帳號綁定');
-    } catch (err: any) {
-      unbindLine();
-      toast.info('已清除本機綁定狀態');
-    }
-  }
-
-  async function handleSaveWebhook() {
-    setSavingWebhook(true);
-    try {
-      await apiClient.put('/line/prefs', {
-        ...linePrefs,
-        webhookUrl: webhookUrl.trim(),
-      });
-      toast.success('已儲存 Webhook 推播管道設定！');
-    } catch (err: any) {
-      toast.error(
-        `儲存失敗：${err?.response?.data?.error?.message || err.message}`,
-      );
-    } finally {
-      setSavingWebhook(false);
-    }
-  }
-
-  async function handleSendTestPush() {
-    if (!hasAnyChannel) {
-      toast.error('請先綁定 LINE 或填寫 Webhook URL');
-      return;
-    }
-    setTesting(true);
-    try {
-      const res = await apiClient.post('/line/test');
-      if (res.data?.success) {
-        toast.success('🔔 測試推播訊息已成功發送！');
-      } else {
-        toast.error(`發送失敗：${res.data?.data?.message || '未知錯誤'}`);
-      }
-    } catch (err: any) {
-      toast.error(
-        `推播失敗：${err?.response?.data?.error?.message || err.message}`,
-      );
-    } finally {
-      setTesting(false);
-    }
-  }
-
-  async function handleTriggerDailySummary() {
-    if (!hasAnyChannel) {
-      toast.error('請先綁定 LINE 或填寫 Webhook URL');
-      return;
-    }
-    setTriggeringDaily(true);
-    try {
-      const res = await apiClient.post('/line/trigger-daily');
-      if (res.data?.success) {
-        toast.success('📊 完整收盤資產報告已觸發並發送至推播管道！');
-      }
-    } catch (err: any) {
-      toast.error(
-        `觸發失敗：${err?.response?.data?.error?.message || err.message}`,
-      );
-    } finally {
-      setTriggeringDaily(false);
-    }
-  }
-
-  async function handlePrefChange(patch: Partial<typeof linePrefs>) {
-    setLinePrefs(patch);
-    try {
-      await apiClient.put('/line/prefs', {
-        ...linePrefs,
-        ...patch,
-        webhookUrl: webhookUrl.trim(),
-      });
-    } catch {}
-  }
-
-  async function handleCreateAlert(e: React.FormEvent) {
-    e.preventDefault();
-    const sym = newSymbol.trim().toUpperCase();
-    const val = Number(newThreshold);
-    if (!sym) {
-      toast.error('請輸入股票代號');
-      return;
-    }
-    if (!val || val <= 0) {
-      toast.error('請輸入有效的目標價格');
-      return;
-    }
-
-    setCreatingAlert(true);
-    try {
-      const res = await apiClient.post('/line/alerts', {
-        symbol: sym,
-        direction: newDirection,
-        threshold: val,
-      });
-      if (res.data?.success) {
-        toast.success(`已建立 ${sym} 股價警示！`);
-        setNewSymbol('');
-        setNewThreshold('');
-        loadAlerts();
-      }
-    } catch (err: any) {
-      toast.error(
-        `建立失敗：${err?.response?.data?.error?.message || err.message}`,
-      );
-    } finally {
-      setCreatingAlert(false);
-    }
-  }
-
-  async function handleDeleteAlert(id: string, sym: string) {
-    try {
-      await apiClient.delete(`/line/alerts/${id}`);
-      toast.info(`已移除 ${sym} 價格警示`);
-      setAlerts((arr) => arr.filter((a) => a.id !== id));
-    } catch (err: any) {
-      toast.error('移除失敗');
+      await apiClient.put('/line/prefs', patch);
+    } catch (err) {
+      setPrefs(before);
+      toast.error(errorText(err, '設定沒有存到，已還原'));
     }
   }
 
   return (
     <div className="space-y-6">
-      {/* 標題與狀態 */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-ink dark:text-zinc-100 flex items-center gap-2.5">
-            <Bell className="h-6 w-6 text-emerald-500" />
-            自動化通知與推播中心
-          </h1>
-          <p className="mt-1 text-sm text-ink-mute dark:text-zinc-400">
-            支援 LINE 官方帳號、Discord Webhook、Telegram Bot 多管道收盤資產日報與盤中股價警示。
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={triggeringDaily || !hasAnyChannel}
-            onClick={handleTriggerDailySummary}
-            className="btn btn-secondary text-xs py-1.5 px-3 flex items-center gap-1.5 disabled:opacity-50"
-            title="立即試算當前部位並推播收盤日報"
-          >
-            <Play className={cn('h-3.5 w-3.5 text-brand', triggeringDaily && 'animate-spin')} />
-            <span>{triggeringDaily ? '發送中...' : '立即觸發收盤日報'}</span>
-          </button>
-          <span
-            className="chip border-emerald-400/40 bg-emerald-50/80 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300 font-semibold"
-            title="BullMQ 排程服務器運行中 (每日 16:30 收盤日報 + 每分鐘價格巡檢)"
-          >
-            ● 背景排程服務運行中
-          </span>
-        </div>
-      </div>
-
-      {!user && (
-        <div className="card card-body flex items-center justify-between gap-3 border-amber-300/60 bg-amber-50/60 dark:border-amber-500/30 dark:bg-amber-950/30">
-          <p className="text-sm text-ink-soft dark:text-amber-200">
-            登入帳號後方可儲存雲端推播設定與啟用自動巡檢。
-          </p>
-          <a href="/login" className="btn btn-primary text-xs py-1.5 px-3">
-            前往登入
-          </a>
-        </div>
-      )}
-
-      {/* 管道 1: LINE 官方帳號綁定 */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="section-title">管道 1：LINE 官方帳號綁定</h2>
-            <p className="section-hint">透過 LINE Login 授權個人帳號接收 Flex Message 互動卡片</p>
-          </div>
-          <span
-            className={cn(
-              'chip font-semibold',
-              bound
-                ? 'border-[#06C755]/30 bg-[#06C755]/[0.1] text-[#06C755]'
-                : 'border-black/10 bg-white/70 text-ink-mute dark:border-white/10 dark:bg-zinc-800',
-            )}
-          >
-            ● {bound ? '已成功綁定' : '尚未綁定'}
-          </span>
-        </div>
-
-        <div className="card-body space-y-4">
-          {bound ? (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <Info label="LINE 顯示名稱" value={user?.lineDisplayName ?? '已綁定用戶'} />
-              <Info label="LINE User ID" value={user?.lineUserId ?? '—'} mono />
-              <Info
-                label="綁定狀態"
-                value="正常連線推播"
-              />
-            </div>
-          ) : (
-            <p className="text-sm text-ink-mute dark:text-zinc-400 leading-relaxed">
-              點選下方按鈕前往 LINE 授權頁面，即可將您的 LINE 帳號與 Stocktify 綁定。
-            </p>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-black/5 dark:border-white/5">
-            {bound ? (
-              <>
-                <button
-                  type="button"
-                  disabled={testing}
-                  onClick={handleSendTestPush}
-                  className="btn btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5 shadow-xs"
-                >
-                  <Send className={cn('h-3.5 w-3.5', testing && 'animate-spin')} />
-                  <span>{testing ? '推播發送中...' : '發送測試推播'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleUnbind}
-                  className="btn btn-danger text-xs py-1.5 px-3"
-                >
-                  解除 LINE 綁定
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={connecting || !user}
-                  onClick={handleStartBind}
-                  className="btn btn-primary text-xs font-semibold py-2 px-4 flex items-center gap-1.5 shadow-sm disabled:opacity-50"
-                  style={{ backgroundColor: '#06C755', borderColor: '#06C755' }}
-                >
-                  {connecting ? (
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <MessageSquare className="h-4 w-4" />
-                  )}
-                  <span>前往授權綁定 LINE 帳號</span>
-                </button>
-                <a
-                  href={LINE_FRIEND_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn text-xs py-2 px-3.5 flex items-center gap-1"
-                >
-                  <span>加官方帳號為好友</span>
-                  <ExternalLink className="h-3 w-3" />
-                </a>
-              </>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* 管道 2: Discord / Telegram / Slack 自訂 Webhook */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="section-title">管道 2：自訂 Webhook 推播（Discord / Telegram / Slack）</h2>
-            <p className="section-hint">
-              100% 免費無每月則數上限，支援 Discord 伺服器頻道 Webhook 或 Telegram Bot
-            </p>
-          </div>
-          <span className="chip border-purple-400/40 bg-purple-50 text-purple-700 dark:bg-purple-950/30 dark:text-purple-300">
-            高頻推播推薦
-          </span>
-        </div>
-
-        <div className="card-body space-y-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-300 mb-1.5">
-              Webhook URL (支援 Discord Webhooks 或相容端點)
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="url"
-                value={webhookUrl}
-                onChange={(e) => setWebhookUrl(e.target.value)}
-                placeholder="https://discord.com/api/webhooks/... 或 https://api.telegram.org/..."
-                className="input flex-1 text-xs font-mono"
-              />
-              <button
-                type="button"
-                disabled={savingWebhook || !user}
-                onClick={handleSaveWebhook}
-                className="btn btn-primary text-xs py-1.5 px-4 shrink-0 disabled:opacity-50"
-              >
-                {savingWebhook ? '儲存中...' : '儲存設定'}
-              </button>
-            </div>
-            <p className="mt-1.5 text-[11px] text-slate-400 dark:text-zinc-500">
-              💡 提示：在 Discord 頻道「編輯頻道 &gt; 整合 &gt; Webhook」建立連結貼上，即可在群組中第一時間掌握每日收盤資產報告！
-            </p>
-          </div>
-
-          {webhookUrl && (
-            <div className="flex items-center gap-2 pt-2 border-t border-black/5 dark:border-white/5">
-              <button
-                type="button"
-                disabled={testing}
-                onClick={handleSendTestPush}
-                className="btn text-xs py-1.5 px-3 flex items-center gap-1.5"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>發送 Webhook 測試訊息</span>
-              </button>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* 盤中價格警示條件管理 */}
-      <section className="card">
-        <div className="card-header">
-          <div>
-            <h2 className="section-title">個股盤中價格警示 (Price Alerts)</h2>
-            <p className="section-hint">背景 Worker 每 60 秒自動巡檢，觸發時即刻推播提醒</p>
-          </div>
-          <span className="chip">{alerts.length} 組警示</span>
-        </div>
-
-        <div className="card-body space-y-4">
-          {/* 新增警示表單 */}
-          <form
-            onSubmit={handleCreateAlert}
-            className="flex flex-wrap items-end gap-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 dark:border-zinc-800 dark:bg-zinc-800/40"
-          >
-            <div className="w-32">
-              <label className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                股票代號
-              </label>
-              <input
-                type="text"
-                placeholder="AAPL, 2330.TW"
-                value={newSymbol}
-                onChange={(e) => setNewSymbol(e.target.value)}
-                className="input text-xs uppercase"
-              />
-            </div>
-
-            <div className="w-36">
-              <label className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                觸發條件
-              </label>
-              <select
-                value={newDirection}
-                onChange={(e) => setNewDirection(e.target.value as any)}
-                className="input text-xs"
-              >
-                <option value="ABOVE">≥ 突破目標價</option>
-                <option value="BELOW">≤ 跌破支撐價</option>
-              </select>
-            </div>
-
-            <div className="w-32">
-              <label className="block text-[11px] font-semibold text-slate-600 dark:text-zinc-400 mb-1">
-                目標價格 ($)
-              </label>
-              <input
-                type="number"
-                step="any"
-                placeholder="例如 180"
-                value={newThreshold}
-                onChange={(e) => setNewThreshold(e.target.value)}
-                className="input text-xs"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={creatingAlert || !user}
-              className="btn btn-primary text-xs py-2 px-3.5 flex items-center gap-1 disabled:opacity-50"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{creatingAlert ? '設定中...' : '建立警示'}</span>
+      <PageHeader title="通知" hint="收盤摘要和到價提醒，送到 LINE、Discord 或 Slack。">
+        {hasChannel && (
+          <>
+            <button type="button" onClick={sendTest} disabled={busy !== null} className="btn">
+              {busy === 'test' ? '傳送中…' : '傳測試訊息'}
             </button>
-          </form>
+            <button type="button" onClick={sendSummary} disabled={busy !== null} className="btn">
+              {busy === 'summary' ? '傳送中…' : '現在寄今天的摘要'}
+            </button>
+          </>
+        )}
+      </PageHeader>
 
-          {/* 現有警示清單 */}
-          {alerts.length > 0 ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-400 dark:border-zinc-800">
-                    <th className="py-2.5">標的代號</th>
-                    <th className="py-2.5">觸發條件</th>
-                    <th className="py-2.5 text-right">目標價位</th>
-                    <th className="py-2.5 text-center">狀態</th>
-                    <th className="py-2.5 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/60">
-                  {alerts.map((a) => (
-                    <tr key={a.id}>
-                      <td className="py-2.5 font-bold text-brand">{a.symbol}</td>
-                      <td className="py-2.5 font-medium text-slate-700 dark:text-zinc-300">
-                        {a.direction === 'ABOVE' ? '突破目標價 (≥)' : '跌破支撐價 (≤)'}
-                      </td>
-                      <td className="py-2.5 text-right font-bold text-slate-900 dark:text-zinc-100">
-                        ${a.threshold}
-                      </td>
-                      <td className="py-2.5 text-center">
-                        <span
-                          className={cn(
-                            'inline-block rounded-md px-2 py-0.5 text-[10px] font-semibold',
-                            a.isActive
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                              : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400',
-                          )}
-                        >
-                          {a.isActive ? '巡檢中' : '已觸發 (暫停)'}
-                        </span>
-                      </td>
-                      <td className="py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAlert(a.id, a.symbol)}
-                          className="rounded-lg p-1 text-slate-400 hover:text-rose-500"
-                          title="刪除警示"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="text-center text-xs text-slate-400 dark:text-zinc-500 py-3">
-              目前尚未設定任何價格警示
-            </p>
-          )}
-        </div>
-      </section>
-
-      {/* 推播項目偏好開關 */}
       <section className="card">
         <div className="card-header">
           <div>
-            <h2 className="section-title">訊息推播偏好設定</h2>
-            <p className="section-hint">勾選想接收的即時推播通知項目</p>
+            <h2 className="section-title">送到哪裡</h2>
+            <p className="section-hint">至少設定一個，兩個都設就兩邊都送</p>
           </div>
-          <span className="chip">雲端同步</span>
         </div>
-        <div className="card-body divide-y divide-black/5 dark:divide-white/10">
+        <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">LINE</h3>
+              <p className="section-hint">
+                {bound ? (
+                  `已綁定 ${user?.lineDisplayName ?? '你的 LINE'}。`
+                ) : (
+                  <>
+                    綁定前先
+                    <a
+                      href={LINE_FRIEND_URL}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-brand hover:underline"
+                    >
+                      加官方帳號好友
+                    </a>
+                    ，才收得到訊息。
+                  </>
+                )}
+              </p>
+            </div>
+            {bound ? (
+              <button
+                type="button"
+                onClick={() => setConfirmUnbind(true)}
+                disabled={busy !== null}
+                className="btn"
+              >
+                解除綁定
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={bind}
+                disabled={busy !== null}
+                className="btn btn-primary"
+              >
+                {busy === 'bind' ? '開啟中…' : '綁定 LINE'}
+              </button>
+            )}
+          </div>
+          <form
+            className="px-4 py-4 sm:px-6"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveWebhook();
+            }}
+          >
+            <label
+              htmlFor="webhook"
+              className="text-sm font-semibold text-slate-900 dark:text-zinc-100"
+            >
+              Discord 或 Slack
+            </label>
+            <p className="section-hint">
+              在 Discord 頻道的「編輯頻道 → 整合 → Webhook」建立網址，貼到這裡。
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <input
+                id="webhook"
+                type="url"
+                value={webhook}
+                onChange={(e) => setWebhookDraft(e.target.value)}
+                placeholder="https://discord.com/api/webhooks/…"
+                className="input min-w-0 flex-1 basis-64"
+              />
+              <button
+                type="submit"
+                disabled={busy !== null || webhook.trim() === savedWebhook}
+                className="btn"
+              >
+                {busy === 'webhook' ? '儲存中…' : '儲存'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section className="card px-4 py-2 sm:px-6">
+        <h2 className="sr-only">要收到哪些通知</h2>
+        <div className="divide-y divide-slate-100 dark:divide-zinc-800">
           <Toggle
-            label="價格波動警示"
-            hint="自選股單日漲跌幅或設定之目標價格被觸發時即刻推播"
-            checked={linePrefs.priceAlert}
-            onChange={(v) => handlePrefChange({ priceAlert: v })}
-            disabled={!hasAnyChannel}
+            label="每日收盤摘要"
+            hint="台股收盤後，寄出總市值、當天變化與累計損益。"
+            checked={prefs.dailySummary}
+            onChange={(v) => void changePref({ dailySummary: v })}
+            disabled={!hasChannel}
           />
           <Toggle
-            label="每日收盤資產摘要 (Daily Summary)"
-            hint="每日收盤後自動彙整個人持股部位總市值、當日變動與累計損益"
-            checked={linePrefs.dailySummary}
-            onChange={(v) => handlePrefChange({ dailySummary: v })}
-            disabled={!hasAnyChannel}
+            label="到價提醒"
+            hint="下面設定的條件成立時通知一次。"
+            checked={prefs.priceAlert}
+            onChange={(v) => void changePref({ priceAlert: v })}
+            disabled={!hasChannel}
           />
           <Toggle
-            label="交易成功確認"
-            hint="新增買進或賣出記帳時發送即時推播通知"
-            checked={linePrefs.tradeConfirm}
-            onChange={(v) => handlePrefChange({ tradeConfirm: v })}
-            disabled={!hasAnyChannel}
+            label="記帳確認"
+            hint="新增買進或賣出時，寄一則確認。"
+            checked={prefs.tradeConfirm}
+            onChange={(v) => void changePref({ tradeConfirm: v })}
+            disabled={!hasChannel}
           />
         </div>
       </section>
-    </div>
-  );
-}
 
-function Info({
-  label,
-  value,
-  mono,
-}: {
-  label: string;
-  value: string;
-  mono?: boolean;
-}) {
-  return (
-    <div className="rounded-xl border border-black/5 bg-white/60 p-4 dark:border-white/10 dark:bg-zinc-800/40">
-      <p className="label-caps">{label}</p>
-      <p
-        className={cn(
-          'mt-2 text-[15px] font-semibold text-ink dark:text-zinc-100',
-          mono && 'font-mono',
-        )}
-      >
-        {value}
-      </p>
-    </div>
-  );
-}
+      <AlertsCard initialSymbol={params.get('symbol') ?? ''} userId={user?.id} />
 
-function Toggle({
-  label,
-  hint,
-  checked,
-  onChange,
-  disabled,
-}: {
-  label: string;
-  hint?: string;
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  disabled?: boolean;
-}) {
-  return (
-    <div
-      className={cn(
-        'flex items-center justify-between gap-4 py-3.5',
-        disabled && 'opacity-50',
+      {confirmUnbind && (
+        <ConfirmDialog
+          title="解除 LINE 綁定？"
+          confirmLabel="解除綁定"
+          onConfirm={() => void unbind()}
+          onClose={() => setConfirmUnbind(false)}
+        >
+          <p>之後不會再收到 LINE 通知，也不能用 LINE 登入這個帳號。隨時可以重新綁定。</p>
+        </ConfirmDialog>
       )}
-    >
-      <div>
-        <p className="text-[15px] font-semibold text-ink dark:text-zinc-100">
-          {label}
-        </p>
-        {hint && (
-          <p className="mt-0.5 text-xs text-ink-mute dark:text-zinc-400">
-            {hint}
-          </p>
-        )}
-      </div>
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => onChange(!checked)}
-        className={cn(
-          'relative h-6 w-11 rounded-full border transition-colors',
-          checked
-            ? 'border-brand bg-brand'
-            : 'border-black/15 bg-black/10 dark:border-white/20 dark:bg-zinc-700',
-        )}
-      >
-        <span
-          className={cn(
-            'absolute top-0.5 h-5 w-5 rounded-full bg-white shadow-xs transition-transform',
-            checked ? 'left-[22px]' : 'left-0.5',
-          )}
-        />
-      </button>
     </div>
+  );
+}
+
+function AlertsCard({ initialSymbol, userId }: { initialSymbol: string; userId?: string }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const market = useTwMarket();
+  const [symbol, setSymbol] = useState(initialSymbol);
+  const [direction, setDirection] = useState<Direction>('ABOVE');
+  const [threshold, setThreshold] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const key = ['line-alerts', userId];
+  const alerts = useQuery({
+    queryKey: key,
+    queryFn: async () => (await apiClient.get('/line/alerts')).data.data as PriceAlert[],
+    enabled: !!userId,
+  });
+
+  async function create(e: FormEvent) {
+    e.preventDefault();
+    const typed = symbol.trim().toUpperCase();
+    setSaving(true);
+    try {
+      await apiClient.post('/line/alerts', {
+        symbol: market?.symbolOf(typed) ?? typed,
+        direction,
+        threshold: Number(threshold),
+      });
+      setSymbol('');
+      setThreshold('');
+      await qc.invalidateQueries({ queryKey: key });
+    } catch (err) {
+      toast.error(errorText(err, '提醒沒有建立，請稍後再試'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove(a: PriceAlert) {
+    try {
+      await apiClient.delete(`/line/alerts/${a.id}`);
+      qc.setQueryData<PriceAlert[]>(key, (list) => list?.filter((x) => x.id !== a.id));
+    } catch (err) {
+      toast.error(errorText(err, '提醒沒有刪除，請稍後再試'));
+    }
+  }
+
+  let list: ReactNode;
+  if (alerts.isError) list = <Note>目前讀不到提醒清單，請稍後再試。</Note>;
+  else if (!alerts.data) list = <Note>讀取中…</Note>;
+  else if (alerts.data.length === 0) list = <Note>還沒有設定提醒。</Note>;
+  else {
+    list = (
+      <ul className="divide-y divide-slate-100 border-t border-slate-100 dark:divide-zinc-800 dark:border-zinc-800">
+        {alerts.data.map((a) => {
+          const { label, unit } = DIRECTIONS[a.direction];
+          const text = `${label} ${formatNumber(Number(a.threshold))} ${unit}`;
+          return (
+            <li key={a.id} className="flex items-center gap-3 py-2.5 pl-4 pr-2 text-sm sm:pl-6 sm:pr-4">
+              <p className="min-w-0 flex-1 truncate">
+                <span className="font-semibold text-slate-900 dark:text-zinc-100">{a.symbol}</span>
+                {market?.nameOf(a.symbol) && (
+                  <span className="ml-1.5 text-xs text-slate-500 dark:text-zinc-400">
+                    {market.nameOf(a.symbol)}
+                  </span>
+                )}
+                <span className="num ml-3 font-num text-slate-700 dark:text-zinc-300">{text}</span>
+              </p>
+              <span className="shrink-0 text-xs text-slate-500 dark:text-zinc-400">
+                {a.isActive ? '等待中' : '已通知過'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void remove(a)}
+                className="btn-icon"
+                aria-label={`刪除提醒 ${a.symbol} ${text}`}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  return (
+    <section className="card">
+      <div className="card-header">
+        <div>
+          <h2 className="section-title">到價提醒</h2>
+          <p className="section-hint">每分鐘檢查一次，價格以股票的原幣計算</p>
+        </div>
+      </div>
+      <form onSubmit={create} className="flex flex-wrap items-end gap-2 px-4 pb-5 pt-3 sm:px-6">
+        <div className="min-w-0 flex-1 basis-52">
+          <p className="label-caps mb-1.5">標的</p>
+          <SymbolSearchInput value={symbol} onChange={setSymbol} placeholder="代號或名稱" />
+        </div>
+        <label>
+          <span className="label-caps mb-1.5 block">條件</span>
+          <select
+            value={direction}
+            onChange={(e) => setDirection(e.target.value as Direction)}
+            className="input w-auto"
+          >
+            {Object.entries(DIRECTIONS).map(([v, { label }]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="w-32">
+          <span className="label-caps mb-1.5 block">
+            {DIRECTIONS[direction].unit === '%' ? '幅度（%）' : '價格'}
+          </span>
+          <input
+            type="number"
+            inputMode="decimal"
+            step="any"
+            min={0}
+            value={threshold}
+            onChange={(e) => setThreshold(e.target.value)}
+            className="input num font-num"
+          />
+        </label>
+        <button
+          type="submit"
+          disabled={saving || !symbol.trim() || !(Number(threshold) > 0)}
+          className="btn btn-primary py-2.5"
+        >
+          {saving ? '新增中…' : '新增提醒'}
+        </button>
+      </form>
+      {list}
+    </section>
+  );
+}
+
+function Note({ children }: { children: ReactNode }) {
+  return (
+    <p className="border-t border-slate-100 px-4 py-4 text-sm text-slate-500 dark:border-zinc-800 dark:text-zinc-400 sm:px-6">
+      {children}
+    </p>
   );
 }

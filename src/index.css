@@ -5,6 +5,18 @@
 :root {
   color-scheme: light;
   --font-size-base: 21px; /* 150% harmonious scale */
+
+  /* 「積色」色票，格式為 RGB 三元組供 Tailwind 透明度使用 */
+  --canvas: 237 240 245;
+  --hero: 18 56 180;
+  --brand: 26 69 204;
+  --brand-hover: 15 52 168;
+  --brand-text: 26 69 204;
+  --accent: 255 106 61;
+  --up: 10 131 80;
+  --up-text: 9 121 74;
+  --down: 207 42 60;
+  --down-text: 200 36 54;
 }
 
 @media (max-width: 1023px) {
@@ -15,6 +27,15 @@
 
 html.dark {
   color-scheme: dark;
+  --canvas: 8 13 26;
+  --hero: 20 44 130;
+  --brand: 58 99 230;
+  --brand-hover: 84 122 245;
+  --brand-text: 138 167 255;
+  --up: 18 140 89;
+  --up-text: 62 212 146;
+  --down: 212 57 75;
+  --down-text: 255 125 137;
 }
 
 html,
@@ -28,124 +49,189 @@ html {
 }
 
 body {
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans TC', sans-serif;
-  background-color: #f8fafc; /* Clean Slate 50 */
-  color: #0f172a;           /* Crisp Slate 900 */
+  @apply bg-canvas font-sans text-slate-900 dark:text-zinc-100;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-}
-
-html.dark body {
-  background-color: #09090b; /* Deep Modern Zinc 950 */
-  color: #f4f4f5;           /* Clean Zinc 100 */
 }
 
 h1,
 h2,
 h3,
 h4 {
-  letter-spacing: -0.02em;
-  font-weight: 700;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
 }
 
-.font-mono,
-code,
-kbd,
-pre,
-samp {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-feature-settings: 'tnum' on, 'zero' on;
+/* 數字一律等寬，欄位才對得齊；字體與內文一致 */
+.font-num,
+.num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
 }
 
-/* Minimalist clean scrollbar */
+:focus-visible {
+  outline: 2px solid rgb(var(--brand-text));
+  outline-offset: 2px;
+}
+
+::selection {
+  background: rgb(var(--brand) / 0.18);
+}
+
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.25);
+  background: rgb(90 104 130 / 0.28);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.45);
+  background: rgb(90 104 130 / 0.5);
 }
-html.dark ::-webkit-scrollbar-thumb {
-  background: rgba(161, 161, 170, 0.25);
-}
-html.dark ::-webkit-scrollbar-thumb:hover {
-  background: rgba(161, 161, 170, 0.45);
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 @layer components {
-  /* Clean, structured card without generic AI glow */
+  /* 卡片：靠底色對比分層，不靠陰影 */
   .card {
-    @apply rounded-xl border border-slate-200/90 bg-white transition dark:border-zinc-800 dark:bg-zinc-900;
-    box-shadow: 0 1px 3px 0 rgba(15, 23, 42, 0.04), 0 1px 2px -1px rgba(15, 23, 42, 0.04);
+    @apply rounded-2xl border border-slate-200/70 bg-white dark:border-zinc-800 dark:bg-zinc-900;
   }
   .card-header {
-    @apply flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 dark:border-zinc-800/80;
+    @apply flex items-center justify-between gap-3 px-4 pb-1 pt-4 sm:px-6 sm:pt-5;
   }
   .card-body {
-    @apply p-5;
+    @apply p-4 sm:p-6;
   }
 
-  /* Crisp professional buttons */
   .btn {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 active:scale-[0.99] disabled:pointer-events-none disabled:opacity-50 dark:border-zinc-700/80 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 select-none;
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    @apply inline-flex select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:pointer-events-none disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700 dark:hover:text-zinc-50;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    user-select: none;
-    -webkit-user-select: none;
   }
   .btn-primary {
-    @apply border-transparent bg-blue-600 text-white hover:bg-blue-700 hover:text-white dark:bg-blue-600 dark:hover:bg-blue-500;
+    @apply border-transparent bg-brand text-white hover:border-transparent hover:bg-brand-hover hover:text-white dark:border-transparent dark:bg-brand dark:text-white dark:hover:bg-brand-hover dark:hover:text-white;
   }
-
-  /* Minimalist status badge */
-  .chip {
-    @apply inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600 dark:border-zinc-800 dark:bg-zinc-800/80 dark:text-zinc-400 select-none;
+  .btn-icon {
+    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-900/[0.06] hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-zinc-100;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
-    user-select: none;
-    -webkit-user-select: none;
   }
 
-  /* Input fields */
+  .chip {
+    @apply inline-flex select-none items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-zinc-800 dark:text-zinc-300;
+  }
+
+  /* 分段切換（週期、範圍、幣別） */
+  .segment {
+    @apply inline-flex select-none items-center rounded-xl bg-slate-900/[0.05] p-1 text-xs dark:bg-white/[0.07];
+  }
+
+  .segment-item {
+    @apply whitespace-nowrap rounded-lg px-2.5 py-1 font-semibold text-slate-500 transition-colors hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100;
+    touch-action: manipulation;
+  }
+  .segment-item-on {
+    @apply bg-white text-slate-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-50;
+  }
+
   .input {
-    @apply w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-zinc-700 dark:bg-zinc-800/90 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-blue-500;
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition-colors placeholder:text-slate-400 hover:border-slate-300 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:hover:border-zinc-600 dark:focus:border-blue-400;
   }
 
+  .page-title {
+    @apply text-2xl font-bold leading-tight text-slate-900 dark:text-zinc-50 sm:text-[1.75rem];
+    letter-spacing: -0.025em;
+  }
+  .page-hint {
+    @apply mt-1.5 max-w-[60ch] text-sm text-slate-500 dark:text-zinc-400;
+  }
   .section-title {
-    @apply text-base font-bold tracking-tight text-slate-900 dark:text-zinc-100;
+    @apply text-base font-bold text-slate-900 dark:text-zinc-100;
   }
   .section-hint {
     @apply mt-0.5 text-xs text-slate-500 dark:text-zinc-400;
   }
   .label-caps {
-    @apply text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400;
+    @apply text-xs font-medium text-slate-500 dark:text-zinc-400;
+  }
+
+  /* 資料表：只靠一條表頭底線與列距分隔 */
+  .table {
+    @apply relative min-w-full text-sm;
+  }
+  .table th {
+    @apply whitespace-nowrap border-b border-slate-200 px-4 py-2.5 text-left text-xs font-medium text-slate-500 first:pl-4 last:pr-4 dark:border-zinc-700 dark:text-zinc-400 sm:first:pl-6 sm:last:pr-6;
+  }
+  /* :where 讓儲存格自己的文字顏色蓋得過這裡的預設值 */
+  :where(.table) td {
+    @apply whitespace-nowrap border-b border-slate-100 px-4 py-3 text-slate-600 first:pl-4 last:pr-4 dark:border-zinc-800 sm:first:pl-6 sm:last:pr-6;
+  }
+  :where(.dark .table) td {
+    color: theme('colors.zinc.300');
+  }
+  .table tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .table tbody tr {
+    @apply transition-colors hover:bg-slate-50 dark:hover:bg-white/[0.03];
+  }
+  .table th.text-right,
+  .table td.text-right {
+    text-align: right;
+  }
+
+  /* 並列數字：依容器寬度換欄，放大介面時也不會把金額擠掉 */
+  .metrics {
+    container-type: inline-size;
+  }
+  .metrics > dl {
+    @apply grid grid-cols-2 gap-px;
+  }
+  .metrics > dl > div {
+    box-shadow: 0 0 0 1px theme('colors.slate.200 / 70%');
+  }
+  .dark .metrics > dl > div {
+    box-shadow: 0 0 0 1px theme('colors.zinc.800');
+  }
+  @container (min-width: 27rem) {
+    .metrics > dl:is([data-count='3'], [data-count='5'], [data-count='6']) {
+      @apply grid-cols-3;
+    }
+  }
+  @container (min-width: 47rem) {
+    .metrics > dl[data-count='4'] {
+      @apply grid-cols-4;
+    }
+    .metrics > dl[data-count='5'] {
+      @apply grid-cols-5;
+    }
+    .metrics > dl[data-count='6'] {
+      @apply grid-cols-6;
+    }
+  }
+
+  /* 刻度：把任何色塊切成等寬直條，每一格代表相同份量 */
+  .ticks {
+    -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 6px);
+    mask-image: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 6px);
   }
 }
 
 @layer utilities {
-  .num {
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
-  }
-
-  .shadow-card {
-    box-shadow: 0 1px 3px 0 rgba(15, 23, 42, 0.04), 0 1px 2px -1px rgba(15, 23, 42, 0.04);
-  }
-
-  .shadow-xs {
-    box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  }
-
   /* Mobile Safe Area utilities */
   .pb-safe {
     padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -178,5 +264,36 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   .touch-action-manipulation {
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* 列印月報：只留對話框的內容 */
+@media print {
+  body:has(.print-area) #root,
+  .print-area button,
+  .print-area .btn {
+    display: none;
+  }
+  body:has(.print-area) {
+    overflow: visible !important;
+    background: #fff;
+  }
+  body > div:has(> .print-area) {
+    position: static;
+    display: block;
+  }
+  body > div:has(> .print-area) > [aria-hidden] {
+    display: none;
+  }
+  .print-area {
+    max-width: none;
+    max-height: none;
+    box-shadow: none;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+  .print-area > div {
+    overflow: visible;
+    border: 0;
   }
 }

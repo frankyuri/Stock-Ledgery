@@ -1,410 +1,288 @@
-import { useState, useRef, type DragEvent, type ChangeEvent } from 'react';
+import { useRef, useState, type DragEvent } from 'react';
+import { Modal } from '@/components/ui/Modal';
 import {
-  UploadCloud,
-  FileText,
-  AlertTriangle,
-  CheckCircle2,
-  XCircle,
-  X,
-  Check,
-  Building2,
-  RefreshCw,
-  Sparkles,
-} from 'lucide-react';
-import {
+  BROKER_LABELS,
+  decodeStatement,
+  missingFx,
   parseBrokerCSV,
   type ParseResult,
+  type ParsedTransactionCandidate,
 } from '@/lib/brokerParser';
-import { useStockStore } from '@/store/useStockStore';
-import { useToast } from '@/lib/toast';
-import { formatNumber, formatShares } from '@/lib/format';
 import { cn } from '@/lib/cn';
+import { formatNumber, formatShares } from '@/lib/format';
+import { guessCurrency } from '@/lib/fx';
+import { TRANSACTION_TYPE_LABEL } from '@/lib/ledger';
+import { rateOnOrBefore, type DatedClose } from '@/lib/performance';
+import { useToast } from '@/lib/toast';
+import { loadTwMarket } from '@/lib/twMarket';
+import { fetchHistory } from '@/services/stocks';
+import { useStockStore } from '@/store/useStockStore';
 
-interface SmartImportModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+const MAX_BYTES = 10 * 1024 * 1024;
+
+export function SmartImportModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
+  return isOpen ? <ImportDialog onClose={onClose} /> : null;
 }
 
-export function SmartImportModal({ isOpen, onClose }: SmartImportModalProps) {
+/** 依成交日補上匯率；抓不到就留空，之後可以在單筆紀錄裡補 */
+async function withFxRates(items: ParsedTransactionCandidate[]) {
+  const histories = new Map<string, DatedClose[]>(
+    await Promise.all(
+      [...missingFx(items)].map(async ([currency, from]) => {
+        const h = await fetchHistory(`${currency}TWD=X`, from).catch(() => null);
+        return [currency, h?.closes ?? []] as const;
+      }),
+    ),
+  );
+  return items.map((c) => ({
+    ...c,
+    fxRate: c.fxRate ?? rateOnOrBefore(histories.get(guessCurrency(c.symbol)) ?? [], c.tradedAt),
+  }));
+}
+
+function ImportDialog({ onClose }: { onClose: () => void }) {
   const transactions = useStockStore((s) => s.transactions);
   const addTransactionsBatch = useStockStore((s) => s.addTransactionsBatch);
+  const isDemo = useStockStore((s) => s.isDemo);
+  const clearDemoData = useStockStore((s) => s.clearDemoData);
   const toast = useToast();
+  const input = useRef<HTMLInputElement>(null);
 
-  const [dragOver, setDragOver] = useState(false);
-  const [fileName, setFileName] = useState<string | null>(null);
-  const [parseResult, setParseResult] = useState<ParseResult | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [fileName, setFileName] = useState('');
+  const [result, setResult] = useState<ParseResult | null>(null);
   const [skipDuplicates, setSkipDuplicates] = useState(true);
-  const [isImporting, setIsImporting] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [clearDemo, setClearDemo] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [problems, setProblems] = useState<string[]>([]);
 
-  if (!isOpen) return null;
-
-  function handleFile(file: File) {
-    if (!file.name.endsWith('.csv') && !file.name.endsWith('.txt')) {
-      toast.error('目前僅支援 .csv 或 .txt 格式之對帳單');
+  async function read(file: File) {
+    setError(null);
+    setProblems([]);
+    if (/\.(xlsx?|pdf|ods)$/i.test(file.name)) {
+      setError('目前只讀 CSV。請用 Excel 開啟後另存成 CSV，或在券商網站選擇下載 CSV。');
+      return;
+    }
+    if (file.size > MAX_BYTES) {
+      setError('檔案超過 10 MB，請分年度匯出再匯入。');
+      return;
+    }
+    const [buffer, market] = await Promise.all([file.arrayBuffer(), loadTwMarket()]);
+    const parsed = parseBrokerCSV(decodeStatement(buffer), transactions, market);
+    if (parsed.totalRows === 0) {
+      setError('找不到交易資料。檔案需要有代號、股數和價格的標題列。');
       return;
     }
     setFileName(file.name);
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const content = e.target?.result as string;
-      try {
-        const result = parseBrokerCSV(content, transactions);
-        setParseResult(result);
-        if (result.totalRows === 0) {
-          toast.warning('此檔案未解析出有效交易資料，請確認檔案格式');
-        } else {
-          toast.success(`成功識別為【${result.brokerName}】，共解析 ${result.totalRows} 筆資料`);
-        }
-      } catch (err) {
-        toast.error('檔案解析失敗，請確認檔案編碼與格式');
-      }
-    };
-    reader.readAsText(file, 'utf-8');
+    setResult(parsed);
   }
 
-  function onDragOver(e: DragEvent<HTMLDivElement>) {
+  function onDrop(e: DragEvent) {
     e.preventDefault();
-    setDragOver(true);
+    setDragging(false);
+    const file = e.dataTransfer.files[0];
+    if (file) void read(file);
   }
 
-  function onDragLeave(e: DragEvent<HTMLDivElement>) {
-    e.preventDefault();
-    setDragOver(false);
-  }
+  const selected =
+    result?.candidates.filter((c) => c.isValid && !(skipDuplicates && c.isDuplicate)) ?? [];
 
-  function onDrop(e: DragEvent<HTMLDivElement>) {
-    e.preventDefault();
-    setDragOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) handleFile(file);
-  }
-
-  function onFileInputChange(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (file) handleFile(file);
-    e.target.value = '';
-  }
-
-  function handleReset() {
-    setParseResult(null);
-    setFileName(null);
-  }
-
-  async function handleConfirmImport() {
-    if (!parseResult) return;
-
-    const toImport = parseResult.candidates.filter((c) => {
-      if (!c.isValid) return false;
-      if (skipDuplicates && c.isDuplicate) return false;
-      return true;
-    });
-
-    if (toImport.length === 0) {
-      toast.warning('沒有可供匯入的有效交易紀錄');
-      return;
-    }
-
-    setIsImporting(true);
+  async function confirm() {
+    setBusy(true);
     try {
+      const items = await withFxRates(selected);
+      if (isDemo && clearDemo) clearDemoData();
       const res = await addTransactionsBatch(
-        toImport.map((c) => ({
-          symbol: c.symbol,
-          type: c.type,
-          shares: c.shares,
-          price: c.price,
-          fee: c.fee,
-          tradedAt: c.tradedAt,
-          note: c.note,
+        items.map(({ symbol, type, shares, price, fee, tax, fxRate, account, tradedAt, note }) => ({
+          symbol,
+          type,
+          shares,
+          price,
+          fee,
+          tax,
+          fxRate,
+          account,
+          tradedAt,
+          note,
         })),
       );
-
-      toast.success(
-        `🎉 成功匯入 ${res.importedCount} 筆交易紀錄！已自動為您重新結算加權成本與持股。`,
-      );
-      if (res.failedCount > 0) {
-        toast.warning(`有 ${res.failedCount} 筆紀錄因格式問題未匯入`);
+      if (res.importedCount > 0) toast.success(`已匯入 ${res.importedCount} 筆`);
+      if (res.errors.length === 0) onClose();
+      else {
+        setProblems(res.errors);
+        setResult(null);
       }
-      onClose();
-      handleReset();
-    } catch (err) {
-      toast.error('匯入過程中發生錯誤，請稍後再試');
     } finally {
-      setIsImporting(false);
+      setBusy(false);
     }
   }
 
-  const effectiveImportCount = parseResult
-    ? parseResult.candidates.filter((c) => c.isValid && (!skipDuplicates || !c.isDuplicate)).length
-    : 0;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/95">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-100 px-4 sm:px-6 py-3.5 sm:py-4 dark:border-zinc-800 shrink-0">
-          <div className="flex items-center gap-2.5 sm:gap-3">
-            <div className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-sky-500/20 to-indigo-500/20 text-sky-500 ring-1 ring-sky-500/30 shrink-0">
-              <Sparkles className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5 sm:gap-2">
-                <span>券商對帳單智慧匯入</span>
-                <span className="rounded-full bg-sky-500/10 px-2 py-0.5 text-[10px] sm:text-xs font-semibold text-sky-500 dark:text-sky-400 ring-1 ring-inset ring-sky-500/30">
-                  AI 自適應
-                </span>
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-zinc-400 line-clamp-1">
-                自動識別各大券商報表，自動去重並重新試算平均成本
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 sm:p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        {/* Content Body */}
-        <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 sm:py-5 space-y-4 sm:space-y-5">
-          {!parseResult ? (
-            <>
-              {/* Drop Area */}
-              <div
-                onDragOver={onDragOver}
-                onDragLeave={onDragLeave}
-                onDrop={onDrop}
-                onClick={() => fileInputRef.current?.click()}
-                className={cn(
-                  'group flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed p-10 transition-all duration-200',
-                  dragOver
-                    ? 'border-sky-500 bg-sky-500/10 scale-[1.01]'
-                    : 'border-slate-300 bg-slate-50/60 hover:border-sky-500/50 hover:bg-slate-100/60 dark:border-zinc-700 dark:bg-zinc-800/40 dark:hover:bg-zinc-800/70',
-                )}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".csv,.txt"
-                  className="hidden"
-                  onChange={onFileInputChange}
-                />
-                <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-sky-500/10 text-sky-500 ring-1 ring-sky-500/20 transition-transform group-hover:scale-110">
-                  <UploadCloud className="h-8 w-8" />
-                </div>
-                <h3 className="mt-4 text-base font-semibold text-slate-800 dark:text-zinc-200">
-                  點擊或拖曳對帳單 CSV 至此處
-                </h3>
-                <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">支援 UTF-8、BOM 編碼之 CSV / TXT 報表</p>
-              </div>
-
-              {/* Supported Brokers List */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 dark:border-zinc-800 dark:bg-zinc-800/30">
-                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-zinc-400 mb-3">
-                  <Building2 className="h-4 w-4 text-sky-500" />
-                  已內建原生適配之券商
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    '永豐大戶投 (Sinopac)',
-                    '富邦證券',
-                    '國泰綜合證券',
-                    '元大證券',
-                    'Interactive Brokers (IBKR)',
-                    'Firstrade (第一證券)',
-                    'Charles Schwab (嘉信)',
-                    'Stocktify 標準 CSV',
-                  ].map((broker) => (
-                    <span
-                      key={broker}
-                      className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-200 dark:bg-zinc-800/80 dark:text-zinc-300 dark:ring-zinc-700/60 shadow-xs"
-                    >
-                      <Check className="h-3 w-3 text-emerald-500" />
-                      {broker}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            </>
-          ) : (
-            <>
-              {/* Parse Summary Bar */}
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 rounded-xl border border-sky-500/30 bg-sky-500/5 p-4">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-sky-500/20 text-sky-500">
-                    <FileText className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-slate-900 dark:text-zinc-100">{fileName}</span>
-                      <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                        {parseResult.brokerName}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-zinc-400">
-                      <span>總筆數：{parseResult.totalRows}</span>
-                      <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                        ✓ 待匯入：{effectiveImportCount}
-                      </span>
-                      {parseResult.duplicateCount > 0 && (
-                        <span className="text-amber-500 font-medium">
-                          ⚠ 疑似重複：{parseResult.duplicateCount}
-                        </span>
-                      )}
-                      {parseResult.errorCount > 0 && (
-                        <span className="text-rose-500 font-medium">
-                          ✕ 格式異常：{parseResult.errorCount}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  onClick={handleReset}
-                  className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 transition shadow-xs dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  更換檔案
-                </button>
-              </div>
-
-              {/* Deduplication option */}
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/80 px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-800/40">
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-zinc-300">
-                  <input
-                    type="checkbox"
-                    checked={skipDuplicates}
-                    onChange={(e) => setSkipDuplicates(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 bg-white text-sky-500 focus:ring-sky-500/20 dark:border-zinc-700 dark:bg-zinc-900"
-                  />
-                  <span>
-                    自動略過與現有紀錄重複的項目（依日期、標的、方向、股數與價格比對）
-                  </span>
-                </label>
-                {parseResult.duplicateCount > 0 && skipDuplicates && (
-                  <span className="text-xs text-amber-500 font-medium">已自動排除 {parseResult.duplicateCount} 筆重複</span>
-                )}
-              </div>
-
-              {/* Preview Table */}
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-950/40">
-                <div className="max-h-72 overflow-y-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="sticky top-0 border-b border-slate-100 bg-slate-50/90 text-slate-600 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/90 dark:text-zinc-400">
-                      <tr>
-                        <th className="py-2.5 pl-4 pr-2">日期</th>
-                        <th className="px-2 py-2.5">標的</th>
-                        <th className="px-2 py-2.5">類別</th>
-                        <th className="px-2 py-2.5 text-right">股數</th>
-                        <th className="px-2 py-2.5 text-right">成交價</th>
-                        <th className="px-2 py-2.5 text-right">手續費</th>
-                        <th className="px-2 py-2.5">備註 / 說明</th>
-                        <th className="py-2.5 pl-2 pr-4 text-center">狀態</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/60 font-mono">
-                      {parseResult.candidates.map((c) => {
-                        const isWillSkip = skipDuplicates && c.isDuplicate;
-                        return (
-                          <tr
-                            key={c.tempId}
-                            className={cn(
-                              'transition-colors',
-                              !c.isValid
-                                ? 'bg-rose-500/10 text-rose-600 dark:bg-rose-950/20 dark:text-rose-300'
-                                : isWillSkip
-                                ? 'bg-slate-100/50 text-slate-400 opacity-60 dark:bg-zinc-900/30 dark:text-zinc-500'
-                                : 'hover:bg-slate-50 text-slate-800 dark:hover:bg-zinc-800/30 dark:text-zinc-200',
-                            )}
-                          >
-                            <td className="py-2 pl-4 pr-2 whitespace-nowrap">{c.tradedAt}</td>
-                            <td className="px-2 py-2 font-bold text-slate-900 dark:text-zinc-100">{c.symbol}</td>
-                            <td className="px-2 py-2">
-                              <span
-                                className={cn(
-                                  'rounded px-1.5 py-0.5 text-[10px] font-bold',
-                                  c.type === 'BUY'
-                                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                    : 'bg-rose-500/10 text-rose-600 dark:text-rose-400',
-                                )}
-                              >
-                                {c.type === 'BUY' ? '買進' : '賣出'}
-                              </span>
-                            </td>
-                            <td className="px-2 py-2 text-right">{formatShares(c.shares)}</td>
-                            <td className="px-2 py-2 text-right">{formatNumber(c.price)}</td>
-                            <td className="px-2 py-2 text-right">{formatNumber(c.fee)}</td>
-                            <td className="max-w-[140px] truncate px-2 py-2 text-slate-500 dark:text-zinc-400 font-sans">
-                              {c.note || '-'}
-                            </td>
-                            <td className="py-2 pl-2 pr-4 text-center">
-                              {!c.isValid ? (
-                                <span className="inline-flex items-center gap-1 text-rose-500">
-                                  <XCircle className="h-3.5 w-3.5" />
-                                  {c.validationError}
-                                </span>
-                              ) : c.isDuplicate ? (
-                                <span className="inline-flex items-center gap-1 text-amber-500">
-                                  <AlertTriangle className="h-3.5 w-3.5" />
-                                  {isWillSkip ? '略過重複' : '重複'}
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                                  <CheckCircle2 className="h-3.5 w-3.5" />
-                                  就緒
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/80 px-6 py-4 dark:border-zinc-800 dark:bg-zinc-900/80">
-          <button
-            onClick={onClose}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100 transition dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-          >
-            取消
-          </button>
-
-          {parseResult && (
-            <button
-              onClick={handleConfirmImport}
-              disabled={isImporting || effectiveImportCount === 0}
-              className={cn(
-                'flex items-center gap-2 rounded-xl px-5 py-2 text-sm font-semibold text-white shadow-lg transition',
-                effectiveImportCount > 0
-                  ? 'bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 shadow-sky-500/25 active:scale-[0.98]'
-                  : 'bg-slate-200 text-slate-400 cursor-not-allowed dark:bg-zinc-800 dark:text-zinc-500',
-              )}
-            >
-              {isImporting ? (
-                <>
-                  <RefreshCw className="h-4 w-4 animate-spin" />
-                  匯入並結算中...
-                </>
-              ) : (
-                <>
-                  <Check className="h-4 w-4" />
-                  確認匯入 {effectiveImportCount} 筆交易
-                </>
-              )}
+    <Modal
+      title="匯入對帳單"
+      hint={result ? `${fileName}，${result.brokerName}` : '讀取券商下載的 CSV，確認後才會寫進帳本'}
+      onClose={onClose}
+      className={result ? 'max-w-4xl' : undefined}
+      footer={
+        result ? (
+          <>
+            <button type="button" onClick={() => setResult(null)} className="btn mr-auto">
+              換一個檔案
             </button>
+            <button type="button" onClick={onClose} className="btn">
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void confirm()}
+              disabled={busy || selected.length === 0}
+              className="btn btn-primary"
+            >
+              {busy ? '匯入中…' : `匯入 ${selected.length} 筆`}
+            </button>
+          </>
+        ) : undefined
+      }
+    >
+      {problems.length > 0 && (
+        <div role="alert" className="mb-4 text-sm">
+          <p className="font-semibold text-slate-900 dark:text-zinc-100">
+            有 {problems.length} 筆沒有匯入，其餘已寫進帳本
+          </p>
+          <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-slate-600 dark:text-zinc-400">
+            {problems.map((p, i) => (
+              <li key={i}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {error && (
+        <p role="alert" className="mb-4 text-sm font-medium text-down">
+          {error}
+        </p>
+      )}
+
+      {!result ? (
+        <>
+          <button
+            type="button"
+            onClick={() => input.current?.click()}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+            className={cn(
+              'w-full rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-colors',
+              dragging
+                ? 'border-brand bg-brand-soft dark:bg-brand/15'
+                : 'border-slate-300 hover:border-brand dark:border-zinc-700',
+            )}
+          >
+            <span className="block font-semibold text-slate-900 dark:text-zinc-100">
+              選擇檔案，或拖曳到這裡
+            </span>
+            <span className="mt-1 block text-sm text-slate-500 dark:text-zinc-400">
+              CSV 或 TXT，UTF-8 與 Big5 都可以
+            </span>
+          </button>
+          <input
+            ref={input}
+            type="file"
+            accept=".csv,.txt,text/csv,text/plain"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void read(file);
+            }}
+          />
+          <p className="mt-4 text-sm text-slate-500 dark:text-zinc-400">
+            會自動辨識{' '}
+            {Object.entries(BROKER_LABELS)
+              .filter(([k]) => k !== 'GENERIC')
+              .map(([, label]) => label)
+              .join('、')}
+            ；其他券商只要有代號、股數和價格欄位也能讀。
+          </p>
+        </>
+      ) : (
+        <div className="space-y-4">
+          <p className="text-sm text-slate-600 dark:text-zinc-400">
+            讀到 {result.totalRows} 筆
+            {result.duplicateCount > 0 && `，${result.duplicateCount} 筆帳本裡已經有`}
+            {result.errorCount > 0 && `，${result.errorCount} 筆有問題不會匯入`}
+            {result.ignoredCount > 0 && `，另外略過 ${result.ignoredCount} 列和持股無關的資料`}
+            。
+          </p>
+          <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-700 dark:text-zinc-300">
+            {result.duplicateCount > 0 && (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={skipDuplicates}
+                  onChange={(e) => setSkipDuplicates(e.target.checked)}
+                  className="h-4 w-4 accent-brand"
+                />
+                略過已經有的紀錄
+              </label>
+            )}
+            {isDemo && (
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={clearDemo}
+                  onChange={(e) => setClearDemo(e.target.checked)}
+                  className="h-4 w-4 accent-brand"
+                />
+                匯入前清空示範資料
+              </label>
+            )}
+          </div>
+          <div className="-mx-4 overflow-x-auto sm:-mx-6">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>標的</th>
+                  <th>類型</th>
+                  <th className="text-right">股數</th>
+                  <th className="text-right">單價</th>
+                  <th className="text-right">手續費</th>
+                  <th className="text-right">稅</th>
+                  <th>狀態</th>
+                </tr>
+              </thead>
+              <tbody>
+                {result.candidates.slice(0, 300).map((c) => {
+                  const skipped = !c.isValid || (skipDuplicates && c.isDuplicate);
+                  return (
+                    <tr key={c.tempId} className={cn(skipped && 'opacity-60')}>
+                      <td className="num whitespace-nowrap font-num">{c.tradedAt || '—'}</td>
+                      <td className="font-semibold">{c.symbol || '—'}</td>
+                      <td className="whitespace-nowrap">{TRANSACTION_TYPE_LABEL[c.type] ?? c.type}</td>
+                      <td className="num text-right font-num">{formatShares(c.shares)}</td>
+                      <td className="num text-right font-num">{formatNumber(c.price, 4)}</td>
+                      <td className="num text-right font-num">{formatNumber(c.fee)}</td>
+                      <td className="num text-right font-num">{formatNumber(c.tax ?? 0)}</td>
+                      <td className={cn('whitespace-nowrap', !c.isValid && 'text-down')}>
+                        {c.validationError ?? (c.isDuplicate ? '已經有了' : '可匯入')}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {result.candidates.length > 300 && (
+            <p className="text-sm text-slate-500 dark:text-zinc-400">
+              只預覽前 300 筆，匯入時會處理全部 {result.candidates.length} 筆。
+            </p>
           )}
         </div>
-      </div>
-    </div>
+      )}
+    </Modal>
   );
 }
