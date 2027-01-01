@@ -5,6 +5,7 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { MetricStrip } from '@/components/ui/MetricStrip';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Skeleton } from '@/components/ui/Skeleton';
+import { WhenVisible } from '@/components/ui/WhenVisible';
 import { useStockStore } from '@/store/useStockStore';
 import { usePortfolioBundles } from '@/lib/hooks/usePortfolioBundles';
 import { usePortfolioValuation } from '@/lib/hooks/usePortfolioValuation';
@@ -315,7 +316,11 @@ export function Analytics() {
       />
 
       {/* 投組體質健康健檢診斷卡片 */}
-      {healthScore && <HealthDiagnosticsCard health={healthScore} />}
+      {healthScore ? (
+        <HealthDiagnosticsCard health={healthScore} />
+      ) : (
+        isLoading && <Skeleton className="h-[40rem] w-full rounded-2xl lg:h-[27rem]" />
+      )}
 
       <section className="card">
         <div className="card-header">
@@ -326,13 +331,15 @@ export function Analytics() {
         </div>
         <div className="card-body">
           {metrics && metrics.timeSeries.length > 0 ? (
-            <ComparisonChart
-              data={metrics.timeSeries}
-              benchmarkLabel={benchmarkLabel}
-              height={340}
-            />
+            <WhenVisible height={368}>
+              <ComparisonChart
+                data={metrics.timeSeries}
+                benchmarkLabel={benchmarkLabel}
+                height={340}
+              />
+            </WhenVisible>
           ) : (
-            <Skeleton className="h-72 w-full rounded-xl" />
+            <Skeleton className="h-[368px] w-full rounded-xl" />
           )}
         </div>
       </section>
@@ -346,9 +353,11 @@ export function Analytics() {
         </div>
         <div className="card-body">
           {metrics && metrics.timeSeries.length > 0 ? (
-            <UnderwaterChart data={metrics.timeSeries} height={180} />
+            <WhenVisible height={180}>
+              <UnderwaterChart data={metrics.timeSeries} height={180} />
+            </WhenVisible>
           ) : (
-            <Skeleton className="h-44 w-full rounded-xl" />
+            <Skeleton className="h-[180px] w-full rounded-xl" />
           )}
         </div>
       </section>

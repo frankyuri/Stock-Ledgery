@@ -241,6 +241,19 @@ h4 {
     text-align: right;
   }
 
+  /* 晚到的提示：從零高度展開 */
+  .reveal {
+    grid-template-rows: 1fr;
+    animation: reveal 240ms ease-out;
+  }
+  @keyframes reveal {
+    from {
+      grid-template-rows: 0fr;
+      margin-top: 0;
+      opacity: 0;
+    }
+  }
+
   /* 並列數字：依容器寬度換欄，放大介面時也不會把金額擠掉 */
   .metrics {
     container-type: inline-size;

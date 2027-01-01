@@ -1,80 +1,64 @@
-import { lazy, Suspense, useEffect, type ReactNode, type ComponentType } from 'react';
+import { Suspense, useEffect, type ReactNode } from 'react';
 import { Route, Routes } from 'react-router-dom';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { RequireAuth } from '@/components/auth/RequireAuth';
 import { CLOUD_ENABLED } from '@/lib/cloud';
+import { lazyPage, lazyRetry, prefetchAllPages } from '@/lib/lazyPage';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useAuthStore } from '@/store/useAuthStore';
 
-/**
- * 具有自動重試與發布版本自癒機制的 lazy 載入器
- * 當用戶端因伺服器重新部署而遇到舊 hash 模組 404 時，自動重新整理頁面獲取最新 chunk 檔案
- */
-function lazyRetry<T extends ComponentType>(
-  factory: () => Promise<{ default: T }>,
-  name: string,
-) {
-  return lazy(async () => {
-    const key = `chunk_retry_${name}`;
-    const hasRetried = sessionStorage.getItem(key);
-    try {
-      const module = await factory();
-      sessionStorage.removeItem(key);
-      return module;
-    } catch (error) {
-      if (!hasRetried) {
-        sessionStorage.setItem(key, 'true');
-        console.warn(`[LazyRetry] Failed to load chunk for ${name}, auto reloading...`, error);
-        window.location.reload();
-        return new Promise<{ default: T }>(() => {});
-      }
-      sessionStorage.removeItem(key);
-      throw error;
-    }
-  });
-}
-
-const Dashboard = lazyRetry(
+const Dashboard = lazyPage(
+  '',
   () => import('@/pages/Dashboard').then((m) => ({ default: m.Dashboard })),
   'Dashboard',
 );
-const Overview = lazyRetry(
+const Overview = lazyPage(
+  'overview',
   () => import('@/pages/Overview').then((m) => ({ default: m.Overview })),
   'Overview',
 );
-const Portfolio = lazyRetry(
+const Portfolio = lazyPage(
+  'portfolio',
   () => import('@/pages/Portfolio').then((m) => ({ default: m.Portfolio })),
   'Portfolio',
 );
-const Dividends = lazyRetry(
+const Dividends = lazyPage(
+  'dividends',
   () => import('@/pages/Dividends').then((m) => ({ default: m.Dividends })),
   'Dividends',
 );
-const Analytics = lazyRetry(
+const Analytics = lazyPage(
+  'analytics',
   () => import('@/pages/Analytics').then((m) => ({ default: m.Analytics })),
   'Analytics',
 );
-const FireTracker = lazyRetry(
+const FireTracker = lazyPage(
+  'fire',
   () => import('@/pages/FireTracker').then((m) => ({ default: m.FireTracker })),
   'FireTracker',
 );
-const Rebalance = lazyRetry(
+const Rebalance = lazyPage(
+  'rebalance',
   () => import('@/pages/Rebalance').then((m) => ({ default: m.Rebalance })),
   'Rebalance',
 );
-const TaxCenter = lazyRetry(
+const TaxCenter = lazyPage(
+  'tax',
   () => import('@/pages/TaxCenter').then((m) => ({ default: m.TaxCenter })),
   'TaxCenter',
 );
-const StockDetail = lazyRetry(
+const StockDetail = lazyPage(
+  'stock',
   () => import('@/pages/StockDetail').then((m) => ({ default: m.StockDetail })),
   'StockDetail',
 );
-const Transactions = lazyRetry(
+const Transactions = lazyPage(
+  'transactions',
   () => import('@/pages/Transactions').then((m) => ({ default: m.Transactions })),
   'Transactions',
 );
-const Assets = lazyRetry(
+const Assets = lazyPage(
+  'assets',
   () => import('@/pages/Assets').then((m) => ({ default: m.Assets })),
   'Assets',
 );
@@ -82,7 +66,8 @@ const LineSettings = lazyRetry(
   () => import('@/pages/LineSettings').then((m) => ({ default: m.LineSettings })),
   'LineSettings',
 );
-const DataSettings = lazyRetry(
+const DataSettings = lazyPage(
+  'settings',
   () => import('@/pages/DataSettings').then((m) => ({ default: m.DataSettings })),
   'DataSettings',
 );
@@ -119,6 +104,7 @@ function LazyPage({ children }: { children: ReactNode }) {
 export default function App() {
   useEffect(() => {
     if (CLOUD_ENABLED) void useAuthStore.getState().bootstrap();
+    return prefetchAllPages();
   }, []);
 
   return (

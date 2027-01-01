@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bell, Bookmark, BookmarkCheck, Pencil, Plus } from 'lucide-react';
@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { chartPalette } from '@/lib/chartTheme';
 import { CLOUD_ENABLED } from '@/lib/cloud';
 import { cn } from '@/lib/cn';
+import { lazyRetry } from '@/lib/lazyPage';
 import { computeDividendStats, estimateAnnualIncome, type DividendStats } from '@/lib/dividends';
 import {
   changeColor,
@@ -37,8 +38,9 @@ import type {
   TransactionType,
 } from '@/types/stock';
 
-const StockChart = lazy(() =>
-  import('@/components/charts/StockChart').then((m) => ({ default: m.StockChart })),
+const StockChart = lazyRetry(
+  () => import('@/components/charts/StockChart').then((m) => ({ default: m.StockChart })),
+  'StockChart',
 );
 
 const CHART_REFETCH_MS = 5 * 60_000;

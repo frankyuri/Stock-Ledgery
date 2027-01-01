@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { Outlet, useLocation, useNavigationType } from 'react-router-dom';
 import { Header } from './Header';
 import { Sidebar } from './Sidebar';
 import { BottomNav } from './BottomNav';
@@ -10,10 +10,12 @@ import { SyncNotice } from '@/components/ui/SyncNotice';
 import { useAutoSync } from '@/lib/hooks/useAutoSync';
 import { useAutoSnapshot } from '@/lib/hooks/useAutoSnapshot';
 import { useFxSync } from '@/lib/hooks/useFxSync';
+import { prefetchPage } from '@/lib/lazyPage';
 
 export function AppLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const location = useLocation();
+  const navigationType = useNavigationType();
   useFxSync();
   useAutoSync();
   useAutoSnapshot();
@@ -22,6 +24,28 @@ export function AppLayout() {
   useEffect(() => {
     setDrawerOpen(false);
   }, [location.pathname]);
+
+  // 換頁時回到頂端；按上一頁則由瀏覽器還原原本的位置
+  useLayoutEffect(() => {
+    if (navigationType !== 'POP') window.scrollTo(0, 0);
+  }, [location.pathname, navigationType]);
+
+  // 游標移到或手指碰到連結時就先載入那一頁
+  useEffect(() => {
+    const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+    const onIntent = (e: Event) => {
+      const link = e.target instanceof Element ? e.target.closest('a') : null;
+      if (link && link.origin === window.location.origin) {
+        void prefetchPage(link.pathname.slice(base.length));
+      }
+    };
+    document.addEventListener('pointerover', onIntent, { passive: true });
+    document.addEventListener('touchstart', onIntent, { passive: true });
+    return () => {
+      document.removeEventListener('pointerover', onIntent);
+      document.removeEventListener('touchstart', onIntent);
+    };
+  }, []);
 
   // Lock body scroll when mobile drawer is open
   useEffect(() => {

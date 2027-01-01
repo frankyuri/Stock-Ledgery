@@ -49,7 +49,7 @@ export function ActualReturnCard({
       </div>
       {isLoading ? (
         <div className="card-body">
-          <Skeleton className="h-72 w-full rounded-xl" />
+          <Skeleton className="h-[34rem] w-full rounded-xl lg:h-[21rem]" />
         </div>
       ) : !performance || !last || isError ? (
         <p className="card-body text-sm text-slate-500 dark:text-zinc-400">
