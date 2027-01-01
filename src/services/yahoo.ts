@@ -390,8 +390,17 @@ function buildQuoteFromMeta(
 
 /** 以交易所當地日期為準：倫敦夏令時間的日線時間戳是前一天 23:00 UTC */
 function unixToISODate(unix: number, offsetSeconds = 0): string {
-  return new Date((unix + offsetSeconds) * 1000).toISOString().slice(0, 10);
+  const day = Math.floor((unix + offsetSeconds) / 86_400);
+  let iso = isoDays.get(day);
+  if (!iso) {
+    iso = new Date(day * 86_400_000).toISOString().slice(0, 10);
+    isoDays.set(day, iso);
+  }
+  return iso;
 }
+
+/** 每檔股票的交易日幾乎相同，算過的日期留著重複使用 */
+const isoDays = new Map<number, string>();
 
 function isoToUnix(date: string): number {
   return Math.floor(Date.parse(`${date}T00:00:00Z`) / 1000);

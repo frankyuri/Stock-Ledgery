@@ -66,7 +66,7 @@ export function Modal({ title, hint, onClose, children, footer, className }: Pro
         aria-labelledby={titleId}
         tabIndex={-1}
         className={cn(
-          'relative flex max-h-[94dvh] w-full max-w-xl flex-col rounded-t-2xl bg-white shadow-2xl outline-none dark:bg-zinc-900 sm:rounded-2xl',
+          'relative flex max-h-[94dvh] w-full max-w-xl flex-col rounded-t-2xl bg-white pb-safe shadow-2xl outline-none dark:bg-zinc-900 sm:rounded-2xl sm:pb-0',
           className,
         )}
       >

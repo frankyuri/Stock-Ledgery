@@ -336,7 +336,7 @@ export function Rebalance() {
                 {trades.map((t) => (
                   <li
                     key={t.symbol}
-                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(8.5rem,auto)_auto] sm:px-6"
+                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-4 sm:px-6 sm:max-lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(8.5rem,auto)_auto] xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(8.5rem,auto)_auto]"
                   >
                     <div className="min-w-0">
                       <p className="font-semibold text-slate-900 dark:text-zinc-100">{t.symbol}</p>
@@ -350,7 +350,7 @@ export function Rebalance() {
                         約 {formatMoney(t.amount, 'TWD')}
                       </p>
                     </div>
-                    <p className="num whitespace-nowrap text-xs text-slate-500 dark:text-zinc-400 sm:text-right">
+                    <p className="num whitespace-nowrap text-xs text-slate-500 dark:text-zinc-400 sm:max-lg:text-right xl:text-right">
                       {t.note}
                     </p>
                     <button

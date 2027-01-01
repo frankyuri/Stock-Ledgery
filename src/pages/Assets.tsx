@@ -78,7 +78,7 @@ export function Assets() {
         <>
           <ValuationNotice failedSymbols={[]} missingCurrencies={missingCurrencies} />
           <section className="card">
-            <div className="grid gap-6 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+            <div className="grid grid-cols-1 gap-6 p-4 sm:p-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
               <div>
                 <h2 className="text-sm text-slate-500 dark:text-zinc-400">
                   {latest.time} 的淨值

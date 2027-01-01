@@ -436,7 +436,7 @@ function AmountField({
 }) {
   return (
     <div>
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span className="whitespace-nowrap text-sm font-semibold text-slate-700 dark:text-zinc-200">
           {label}
         </span>

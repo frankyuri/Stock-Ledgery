@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { Suspense, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Plus, RefreshCw } from 'lucide-react';
@@ -9,6 +9,7 @@ import { ResolutionSegment } from '@/components/ui/ResolutionSegment';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { SymbolSearchInput } from '@/components/ui/SymbolSearchInput';
 import { cn } from '@/lib/cn';
+import { lazyRetry } from '@/lib/lazyPage';
 import { changeColor, formatNumber, formatPercent } from '@/lib/format';
 import { symbolsKey } from '@/lib/queryKeys';
 import { useToast } from '@/lib/toast';
@@ -16,8 +17,9 @@ import { fetchChartBundle, fetchQuote, fetchQuotes } from '@/services/stocks';
 import { useStockStore } from '@/store/useStockStore';
 import type { Quote, Resolution, SearchResult } from '@/types/stock';
 
-const StockChart = lazy(() =>
-  import('@/components/charts/StockChart').then((m) => ({ default: m.StockChart })),
+const StockChart = lazyRetry(
+  () => import('@/components/charts/StockChart').then((m) => ({ default: m.StockChart })),
+  'StockChart',
 );
 
 const INDICES = [

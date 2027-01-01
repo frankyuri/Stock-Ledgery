@@ -145,7 +145,7 @@ export function Sidebar({ open = false, onClose }: Props) {
       <div
         onClick={onClose}
         className={cn(
-          'fixed inset-0 z-30 bg-slate-950/50 transition-opacity md:hidden',
+          'fixed inset-0 z-[35] bg-slate-950/50 transition-opacity md:hidden',
           open ? 'opacity-100' : 'pointer-events-none opacity-0',
         )}
         aria-hidden
@@ -154,7 +154,7 @@ export function Sidebar({ open = false, onClose }: Props) {
       <aside
         className={cn(
           'fixed inset-y-0 left-0 z-40 flex w-64 shrink-0 flex-col bg-canvas transition-transform md:w-56',
-          'h-[100dvh] max-h-[100dvh] md:sticky md:top-0 md:h-screen md:max-h-screen md:self-start md:translate-x-0',
+          'h-[100dvh] max-h-[100dvh] pt-safe md:sticky md:top-0 md:self-start md:translate-x-0',
           open ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
         )}
       >
@@ -221,7 +221,7 @@ export function Sidebar({ open = false, onClose }: Props) {
         </nav>
 
         {/* 底部：桌機只留狀態與安裝；幣別、外觀、登入在手機抽屜才出現，桌機由頂列負責 */}
-        <div className="shrink-0 space-y-3 px-3 pb-4 pt-3 pb-safe">
+        <div className="shrink-0 space-y-3 px-3 pb-[max(1rem,env(safe-area-inset-bottom,0px))] pt-3">
           <div className="space-y-2 rounded-2xl bg-white p-3 dark:bg-zinc-900 md:hidden">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-slate-600 dark:text-zinc-300">顯示幣別</span>
@@ -277,7 +277,7 @@ export function Sidebar({ open = false, onClose }: Props) {
               </button>
             </div>
           ) : (
-            <p className="flex items-start gap-2 px-3 text-[11px] leading-relaxed text-slate-500 dark:text-zinc-500">
+            <p className="hidden items-start gap-2 px-3 text-[11px] md:flex leading-relaxed text-slate-500 dark:text-zinc-500">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>帳本只存在這台裝置的瀏覽器，不註冊也能使用。</span>
             </p>

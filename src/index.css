@@ -4,7 +4,8 @@
 
 :root {
   color-scheme: light;
-  --font-size-base: 21px; /* 150% harmonious scale */
+  /* 預設 150%（21px）。視窗不到 1280px 時跟著縮小，否則多欄版面會疊在一起 */
+  --font-size-base: clamp(16px, calc(100vw / 61), 21px);
 
   /* 「積色」色票，格式為 RGB 三元組供 Tailwind 透明度使用 */
   --canvas: 237 240 245;
@@ -70,9 +71,23 @@ h4 {
   letter-spacing: -0.015em;
 }
 
+/* iOS Safari：欄位字級小於 16px 時，點下去會自動放大整個頁面 */
+@media (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: max(16px, 0.875rem) !important;
+  }
+}
+
 :focus-visible {
   outline: 2px solid rgb(var(--brand-text));
   outline-offset: 2px;
+}
+
+/* 對話框打開時由程式移入焦點，Safari 會替整個面板畫外框 */
+[tabindex='-1']:focus-visible {
+  outline: none;
 }
 
 ::selection {
@@ -152,6 +167,38 @@ h4 {
     @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 transition-colors placeholder:text-slate-400 hover:border-slate-300 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:hover:border-zinc-600 dark:focus:border-blue-400;
   }
 
+  /* 數字欄位不顯示上下箭頭，Safari 的箭頭會蓋到靠右的數字 */
+  .input[type='number'] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  .input::-webkit-inner-spin-button,
+  .input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+
+  /* iOS Safari 的日期欄位有自己的最小寬度，會撐出格子蓋到旁邊的欄位 */
+  .input[type='date'] {
+    @apply block min-w-0 max-w-full;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  .input::-webkit-date-and-time-value {
+    min-height: 1.5em;
+    text-align: left;
+  }
+  /* 各瀏覽器的下拉箭頭位置不同，統一自己畫，文字才不會被箭頭蓋到 */
+  select.input {
+    @apply truncate pr-9;
+    -webkit-appearance: none;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%237b88a3' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+    background-position: right 0.75rem center;
+    background-repeat: no-repeat;
+    background-size: 1rem;
+  }
+
   .page-title {
     @apply text-2xl font-bold leading-tight text-slate-900 dark:text-zinc-50 sm:text-[1.75rem];
     letter-spacing: -0.025em;
@@ -192,6 +239,19 @@ h4 {
   .table th.text-right,
   .table td.text-right {
     text-align: right;
+  }
+
+  /* 晚到的提示：從零高度展開 */
+  .reveal {
+    grid-template-rows: 1fr;
+    animation: reveal 240ms ease-out;
+  }
+  @keyframes reveal {
+    from {
+      grid-template-rows: 0fr;
+      margin-top: 0;
+      opacity: 0;
+    }
   }
 
   /* 並列數字：依容器寬度換欄，放大介面時也不會把金額擠掉 */
@@ -239,8 +299,20 @@ h4 {
   .pt-safe {
     padding-top: env(safe-area-inset-top, 0px);
   }
-  .mb-safe {
-    margin-bottom: env(safe-area-inset-bottom, 0px);
+  /* iPhone 橫拿時避開瀏海 */
+  .px-safe {
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+  /* Safari 的網址列是浮動的，底色往下延伸，內容才不會從導覽列下方透出來 */
+  .bleed-bottom::after {
+    content: '';
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    height: 6rem;
+    background: inherit;
   }
 
   /* Smooth touch momentum scrolling */

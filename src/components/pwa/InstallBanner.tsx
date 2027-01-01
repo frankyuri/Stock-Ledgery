@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Smartphone, X, ArrowUpRight, CheckCircle2 } from 'lucide-react';
+import { Smartphone, X, CheckCircle2 } from 'lucide-react';
 import { usePWAInstall } from '@/lib/hooks/usePWAInstall';
 import { InstallPromptModal } from './InstallPromptModal';
 
@@ -41,15 +41,8 @@ export function InstallBanner() {
               <Smartphone className="h-4 w-4" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5">
-                <span>加到手機桌面</span>
-                <span className="hidden sm:inline-block rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 dark:bg-blue-900/60 dark:text-blue-300">
-                  全螢幕體驗
-                </span>
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                在主畫面生成快捷圖示，秒開如原生 App！
-              </p>
+              <p className="text-xs font-bold text-slate-900 dark:text-zinc-100">加到主畫面</p>
+              <p className="text-xs text-slate-500 dark:text-zinc-400">從桌面圖示直接打開</p>
             </div>
           </div>
 
@@ -59,8 +52,7 @@ export function InstallBanner() {
               onClick={triggerInstall}
               className="btn px-3"
             >
-              <span>加入桌面</span>
-              <ArrowUpRight className="h-3.5 w-3.5" />
+              加入
             </button>
             <button
               type="button"

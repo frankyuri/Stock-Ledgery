@@ -19,10 +19,10 @@ export interface DisplayScaleOption {
 }
 
 export const DISPLAY_SCALES: DisplayScaleOption[] = [
-  { value: '100%', label: '100%', desc: '緊湊 (14px)', desktopPx: 14, mobilePx: 13 },
-  { value: '115%', label: '115%', desc: '標準 (16px)', desktopPx: 16, mobilePx: 14 },
-  { value: '130%', label: '130%', desc: '舒適 (18px)', desktopPx: 18, mobilePx: 15 },
-  { value: '150%', label: '150%', desc: '放大 (21px - 和諧)', desktopPx: 21, mobilePx: 16 },
+  { value: '100%', label: '100%', desc: '緊湊', desktopPx: 14, mobilePx: 13 },
+  { value: '115%', label: '115%', desc: '標準', desktopPx: 16, mobilePx: 14 },
+  { value: '130%', label: '130%', desc: '舒適', desktopPx: 18, mobilePx: 15 },
+  { value: '150%', label: '150%', desc: '放大', desktopPx: 21, mobilePx: 16 },
 ];
 
 interface DisplayScaleContextValue {
@@ -53,8 +53,11 @@ export function DisplayScaleProvider({ children }: { children: ReactNode }) {
   const applyScale = useCallback((currentScale: DisplayScale) => {
     const config = DISPLAY_SCALES.find((s) => s.value === currentScale) || DISPLAY_SCALES[3];
     const isMobile = window.innerWidth < 1024;
-    const px = isMobile ? config.mobilePx : config.desktopPx;
-    document.documentElement.style.setProperty('--font-size-base', `${px}px`);
+    // 視窗不到 1280px 時限制字級，否則多欄版面放不下、文字會疊在一起（與 index.css 相同的算法）
+    const size = isMobile
+      ? `${config.mobilePx}px`
+      : `min(${config.desktopPx}px, max(16px, calc(100vw / 61)))`;
+    document.documentElement.style.setProperty('--font-size-base', size);
   }, []);
 
   useEffect(() => {
