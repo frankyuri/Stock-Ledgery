@@ -47,7 +47,7 @@ export function BottomNav({ onOpenMenu }: BottomNavProps) {
   return (
     <nav
       className={cn(
-        'bleed-bottom fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/70 bg-white pb-safe dark:border-zinc-800 dark:bg-zinc-900 md:hidden',
+        'bleed-bottom relative z-30 shrink-0 border-t border-slate-200/70 bg-white pb-safe dark:border-zinc-800 dark:bg-zinc-900 md:hidden',
       )}
       aria-label="手持裝置行動導覽列"
     >

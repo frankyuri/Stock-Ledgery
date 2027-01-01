@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
-import { Outlet, useLocation, useNavigationType } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Outlet, useLocation } from 'react-router-dom';
 import { Header } from './Header';
 import { Sidebar } from './Sidebar';
 import { BottomNav } from './BottomNav';
@@ -10,12 +10,13 @@ import { SyncNotice } from '@/components/ui/SyncNotice';
 import { useAutoSync } from '@/lib/hooks/useAutoSync';
 import { useAutoSnapshot } from '@/lib/hooks/useAutoSnapshot';
 import { useFxSync } from '@/lib/hooks/useFxSync';
+import { usePageScroll } from '@/lib/hooks/usePageScroll';
 import { prefetchPage } from '@/lib/lazyPage';
 
 export function AppLayout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const location = useLocation();
-  const navigationType = useNavigationType();
+  const mainRef = usePageScroll<HTMLElement>();
   useFxSync();
   useAutoSync();
   useAutoSnapshot();
@@ -24,11 +25,6 @@ export function AppLayout() {
   useEffect(() => {
     setDrawerOpen(false);
   }, [location.pathname]);
-
-  // 換頁時回到頂端；按上一頁則由瀏覽器還原原本的位置
-  useLayoutEffect(() => {
-    if (navigationType !== 'POP') window.scrollTo(0, 0);
-  }, [location.pathname, navigationType]);
 
   // 游標移到或手指碰到連結時就先載入那一頁
   useEffect(() => {
@@ -58,12 +54,17 @@ export function AppLayout() {
     }
   }, [drawerOpen]);
 
+  // 手機上外框固定、只有 main 捲動。若讓整個網頁捲動，iPhone 滑到底回彈或網址列縮放時，
+  // 會把頁首與底部導覽列一起拉走
   return (
-    <div className="flex min-h-screen px-safe">
+    <div className="flex min-h-screen px-safe max-md:fixed max-md:inset-0 max-md:min-h-0">
       <Sidebar open={drawerOpen} onClose={() => setDrawerOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <Header onMenuClick={() => setDrawerOpen(true)} />
-        <main className="mx-auto w-full max-w-7xl flex-1 px-3.5 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] pt-2 sm:px-5 md:px-8 md:pb-12 md:pt-4">
+        <main
+          ref={mainRef}
+          className="mx-auto w-full max-w-7xl flex-1 px-3.5 pb-8 pt-2 max-md:min-h-0 max-md:overflow-y-auto max-md:overflow-x-hidden max-md:overscroll-contain sm:px-5 md:px-8 md:pb-12 md:pt-4"
+        >
           <InstallBanner />
           <SyncNotice />
           <DemoNoticeBanner />

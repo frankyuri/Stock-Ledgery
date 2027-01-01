@@ -105,7 +105,7 @@ export function Header({ onMenuClick }: HeaderProps) {
 
   return (
     <>
-      <header className="sticky top-0 z-20 box-content flex h-14 items-center justify-between gap-2 bg-canvas px-3.5 pt-safe sm:gap-4 sm:px-5 md:h-16 md:px-8">
+      <header className="sticky top-0 z-20 box-content flex h-14 shrink-0 items-center justify-between gap-2 bg-canvas px-3.5 pt-safe sm:gap-4 sm:px-5 md:h-16 md:px-8">
         <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
           {onMenuClick && (
             <button

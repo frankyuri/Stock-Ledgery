@@ -49,6 +49,14 @@ html {
   font-size: var(--font-size-base);
 }
 
+/* 手機上網頁本身不捲動，也不要回彈 */
+@media (max-width: 767px) {
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+}
+
 body {
   @apply bg-canvas font-sans text-slate-900 dark:text-zinc-100;
   line-height: 1.5;

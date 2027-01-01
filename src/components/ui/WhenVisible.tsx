@@ -8,11 +8,14 @@ export function WhenVisible({ height, children }: { height: number; children: Re
   useEffect(() => {
     const el = ref.current;
     if (!el || visible) return;
+    // 手機上捲動的是 main，要以它為基準，rootMargin 才有作用
+    const main = el.closest('main');
+    const root = main && getComputedStyle(main).overflowY === 'auto' ? main : null;
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) setVisible(true);
       },
-      { rootMargin: '400px 0px' },
+      { root, rootMargin: '400px 0px' },
     );
     observer.observe(el);
     return () => observer.disconnect();
