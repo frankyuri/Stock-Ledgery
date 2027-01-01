@@ -105,7 +105,7 @@ export function Header({ onMenuClick }: HeaderProps) {
 
   return (
     <>
-      <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-2 bg-canvas px-3.5 sm:gap-4 sm:px-5 md:h-16 md:px-8">
+      <header className="sticky top-0 z-20 box-content flex h-14 items-center justify-between gap-2 bg-canvas px-3.5 pt-safe sm:gap-4 sm:px-5 md:h-16 md:px-8">
         <div className="flex items-center gap-2 sm:gap-3 flex-1 min-w-0">
           {onMenuClick && (
             <button
@@ -119,48 +119,50 @@ export function Header({ onMenuClick }: HeaderProps) {
           )}
 
           {/* Global Search Bar */}
-          <div ref={wrapRef} className="relative max-w-md flex-1 min-w-0">
-            <Search className="pointer-events-none absolute left-2.5 sm:left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              ref={searchInputRef}
-              value={query}
-              onFocus={() => setOpen(true)}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setOpen(true);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && results[0]) goto(results[0].symbol);
-                if (e.key === 'Escape') setOpen(false);
-              }}
-              aria-label="搜尋代號或名稱"
-              placeholder="搜尋代號或名稱"
-              className="w-full min-w-0 rounded-xl border border-transparent bg-white py-2 pl-8 pr-7 text-xs text-slate-900 transition-colors placeholder:text-slate-500 hover:border-slate-200 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:hover:border-zinc-700 dark:focus:border-blue-400 sm:pl-9 sm:pr-14"
-            />
+          <div ref={wrapRef} className="min-w-0 max-w-md flex-1 md:relative">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 sm:left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                ref={searchInputRef}
+                value={query}
+                onFocus={() => setOpen(true)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && results[0]) goto(results[0].symbol);
+                  if (e.key === 'Escape') setOpen(false);
+                }}
+                aria-label="搜尋代號或名稱"
+                placeholder="搜尋代號或名稱"
+                className="w-full min-w-0 rounded-xl border border-transparent bg-white py-2 pl-8 pr-7 text-xs text-slate-900 transition-colors placeholder:text-slate-500 hover:border-slate-200 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/25 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:hover:border-zinc-700 dark:focus:border-blue-400 sm:pl-9 sm:pr-14"
+              />
 
-            {/* Shortcut badge / Clear button */}
-            <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
-              {query ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQuery('');
-                    searchInputRef.current?.focus();
-                  }}
-                  className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              ) : (
-                <kbd className="hidden xl:inline-flex items-center gap-0.5 rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">
-                  /
-                </kbd>
-              )}
+              {/* Shortcut badge / Clear button */}
+              <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                {query ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery('');
+                      searchInputRef.current?.focus();
+                    }}
+                    className="rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                ) : (
+                  <kbd className="hidden xl:inline-flex items-center gap-0.5 rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">
+                    /
+                  </kbd>
+                )}
+              </div>
             </div>
 
-            {/* Search Dropdown */}
+            {/* 搜尋結果：手機上與頁首同寬，名稱才放得下 */}
             {open && query && results.length > 0 && (
-              <ul className="absolute left-0 right-0 top-full mt-1.5 max-h-72 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1 shadow-pop dark:border-zinc-700 dark:bg-zinc-900">
+              <ul className="absolute left-3.5 right-3.5 top-full max-h-72 overflow-y-auto overflow-x-hidden md:left-0 md:right-0 md:mt-1.5 md:min-w-[22rem] rounded-2xl border border-slate-200 bg-white p-1 shadow-pop dark:border-zinc-700 dark:bg-zinc-900">
                 {results.map((r) => {
                   const inList = watchlist.includes(r.symbol);
                   return (
@@ -171,13 +173,13 @@ export function Header({ onMenuClick }: HeaderProps) {
                       <button
                         type="button"
                         onClick={() => goto(r.symbol)}
-                        className="flex flex-1 items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-50 dark:text-zinc-300 dark:hover:bg-zinc-800/60"
+                        className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs text-slate-700 transition hover:bg-slate-50 dark:text-zinc-300 dark:hover:bg-zinc-800/60"
                       >
-                        <span className="min-w-0">
-                          <span className="font-bold text-slate-900 dark:text-zinc-100">
+                        <span className="flex min-w-0 items-baseline gap-2">
+                          <span className="shrink-0 font-bold text-slate-900 dark:text-zinc-100">
                             {r.symbol}
                           </span>
-                          <span className="ml-2 text-slate-500 dark:text-zinc-400 truncate">{r.name}</span>
+                          <span className="truncate text-slate-500 dark:text-zinc-400">{r.name}</span>
                         </span>
                         <span className="chip shrink-0 text-[10px]">{r.exchange}</span>
                       </button>
@@ -284,7 +286,7 @@ export function Header({ onMenuClick }: HeaderProps) {
                       onClick={() => {
                         setScale(opt.value);
                         setScaleMenuOpen(false);
-                        toast.info(`已切換介面比例為 ${opt.value}（${opt.desc}）`);
+                        toast.info(`介面比例改為 ${opt.value}`);
                       }}
                       className={cn(
                         'flex w-full items-center justify-between px-3.5 py-2 text-left text-xs transition',

@@ -35,11 +35,11 @@ export function AppLayout() {
   }, [drawerOpen]);
 
   return (
-    <div className="flex min-h-screen">
+    <div className="flex min-h-screen px-safe">
       <Sidebar open={drawerOpen} onClose={() => setDrawerOpen(false)} />
       <div className="flex min-w-0 flex-1 flex-col">
         <Header onMenuClick={() => setDrawerOpen(true)} />
-        <main className="mx-auto w-full max-w-7xl flex-1 px-3.5 pb-24 pt-2 sm:px-5 md:px-8 md:pb-12 md:pt-4">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-3.5 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] pt-2 sm:px-5 md:px-8 md:pb-12 md:pt-4">
           <InstallBanner />
           <SyncNotice />
           <DemoNoticeBanner />

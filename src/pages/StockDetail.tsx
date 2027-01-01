@@ -271,7 +271,7 @@ function ReturnsCard({ candles }: { candles: Candle[] }) {
           <p className="section-hint">只看股價，不含股利</p>
         </div>
       </div>
-      <dl className="grid grid-cols-3 gap-x-4 gap-y-4 px-4 pb-5 pt-3 sm:grid-cols-5 sm:px-6">
+      <dl className="grid gap-x-4 gap-y-4 px-4 pb-5 pt-3 sm:px-6 grid-cols-[repeat(auto-fit,minmax(5.25rem,1fr))]">
         {returns.map(({ label, value }) => (
           <div key={label}>
             <dt className="label-caps">{label}</dt>

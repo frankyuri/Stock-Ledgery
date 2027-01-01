@@ -837,7 +837,7 @@ export function StockChart({
       ref={wrapperRef}
       className={
         isFullscreen
-          ? 'fixed inset-0 z-50 flex h-screen w-screen flex-col overflow-hidden bg-white dark:bg-zinc-950'
+          ? 'fixed inset-x-0 top-0 z-50 flex h-[100dvh] flex-col overflow-hidden bg-white pb-safe pt-safe px-safe dark:bg-zinc-950'
           : 'w-full'
       }
     >
@@ -858,7 +858,7 @@ export function StockChart({
               </>
             )}
           </p>
-          <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-2 overflow-x-auto">
+          <div className="no-scrollbar order-last flex min-w-0 basis-full items-center gap-2 overflow-x-auto md:order-none md:flex-1 md:basis-0">
             {watchlist && watchlist.length > 1 && onSelectSymbol && (
               <select
                 aria-label="切換自選股"
@@ -882,7 +882,7 @@ export function StockChart({
           <button
             type="button"
             onClick={() => void toggleFullscreen(false)}
-            className="btn shrink-0"
+            className="btn ml-auto shrink-0"
             aria-label="離開全螢幕"
             title="Esc 離開、F 顯示全部、1/2/3 切換週期、左右鍵切換自選股"
           >
