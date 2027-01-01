@@ -1,57 +1,88 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../plugins/prisma.js';
 import { authenticate } from '../middlewares/auth.js';
+import { describeIssues } from '../schemas/common.js';
 import {
-  reconcileHoldings,
-  recalculateAllRealizedGains,
-  computeRealizedForSell,
+  transactionInputSchema,
+  transactionPatchSchema,
+  type TransactionInput,
+} from '../schemas/transaction.js';
+import {
+  TRANSACTION_TYPES,
+  findNewlyOversold,
+  planBatch,
+  replayLedger,
   round,
   type TransactionData,
+  type TransactionType,
 } from '../services/accounting.js';
+import {
+  SellExceedsHoldingError,
+  allocateCreatedAt,
+  describeOversold,
+  loadLedger,
+  serializeTxn,
+  toRow,
+  withLedgerLock,
+  writeRealizedChanges,
+  type SerializedTransaction,
+} from '../services/ledger.js';
+import { currencyOfSymbol } from '../services/currency.js';
 import { fetchQuotes } from '../services/market.js';
+import { notifyTradesCreated } from '../services/notifications.js';
 
-const transactionInputSchema = z.object({
-  symbol: z.string().min(1).max(16).toUpperCase(),
-  type: z.enum(['BUY', 'SELL']),
-  shares: z.number().positive(),
-  price: z.number().positive(),
-  fee: z.number().nonnegative().default(0),
-  tax: z.number().nonnegative().default(0),
-  tradedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '格式必須為 YYYY-MM-DD'),
-  note: z.string().optional().nullable(),
-  clientId: z.string().optional().nullable(),
+const MAX_BATCH_ITEMS = 2000;
+const BATCH_BODY_LIMIT = 8 * 1024 * 1024;
+const INSERT_CHUNK = 500;
+
+const uuidSchema = z.uuid();
+const isUuid = (id: string) => uuidSchema.safeParse(id).success;
+
+interface RejectedItem {
+  index: number;
+  clientId: string | null;
+  code: string;
+  message: string;
+}
+
+const validationError = (error: z.ZodError, message: string) => ({
+  success: false,
+  error: {
+    code: 'VALIDATION_ERROR',
+    message: `${message}（${describeIssues(error)}）`,
+    details: error.format(),
+  },
 });
 
-function serializeTxn(t: any): TransactionData {
-  return {
-    id: t.id,
-    symbol: t.symbol,
-    type: t.type,
-    shares: Number(t.shares),
-    price: Number(t.price),
-    fee: Number(t.fee),
-    tax: Number(t.tax || 0),
-    tradedAt: t.tradedAt,
-    note: t.note,
-    realizedGainLoss: t.realizedGainLoss != null ? Number(t.realizedGainLoss) : null,
-  };
-}
+const sellExceedsHolding = (err: SellExceedsHoldingError) => ({
+  success: false,
+  error: { code: err.code, message: err.message, details: err.details },
+});
 
 export async function transactionRoutes(
   fastify: FastifyInstance,
   _opts: FastifyPluginOptions
 ) {
-  fastify.addHook('preHandler', authenticate);
+  // 在解析 body 之前就先驗證身分
+  fastify.addHook('onRequest', authenticate);
 
   // 取得交易流水清單
   fastify.get('/', async (request, reply) => {
-    const userId = request.user!.userId;
+    const userId = request.user.userId;
     const query = request.query as Record<string, string | undefined>;
     const symbol = query.symbol?.toUpperCase();
-    const type = query.type as 'BUY' | 'SELL' | undefined;
+    const type = query.type as TransactionType | undefined;
     const from = query.from;
     const to = query.to;
+
+    if (type && !TRANSACTION_TYPES.includes(type)) {
+      return reply.status(422).send({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: '交易類型不正確' },
+      });
+    }
 
     const where: any = { userId };
     if (symbol) where.symbol = symbol;
@@ -80,264 +111,151 @@ export async function transactionRoutes(
       data: {
         items: txns.map(serializeTxn),
         total,
-        limit: limit ?? total,
-        offset: offset ?? 0,
+        limit: limit || total,
+        offset: offset || 0,
       },
     });
   });
 
-  // 新增交易
+  // 新增交易（以 clientId 保證冪等）
   fastify.post('/', async (request, reply) => {
-    const userId = request.user!.userId;
+    const userId = request.user.userId;
     const parsed = transactionInputSchema.safeParse(request.body);
-
     if (!parsed.success) {
-      return reply.status(422).send({
-        success: false,
-        error: { code: 'VALIDATION_ERROR', message: '交易欄位格式不正確', details: parsed.error.format() },
-      });
+      return reply.status(422).send(validationError(parsed.error, '交易欄位格式不正確'));
     }
-
     const input = parsed.data;
 
-    // 冪等性檢查
-    if (input.clientId) {
-      const existing = await prisma.transaction.findFirst({
-        where: { userId, clientId: input.clientId },
-      });
-      if (existing) {
-        const allUserTxns = await prisma.transaction.findMany({ where: { userId } });
-        return reply.send({
-          success: true,
+    try {
+      const result = await withLedgerLock(userId, async (tx) => {
+        const ledger = await loadLedger(userId, tx);
+
+        const existing = input.clientId && ledger.find((t) => t.clientId === input.clientId);
+        if (existing) {
+          return { created: false, transaction: existing, holdings: replayLedger(ledger).holdings };
+        }
+
+        const id = randomUUID();
+        const [createdAt] = allocateCreatedAt(ledger, 1);
+        const replay = replayLedger([...ledger, { ...input, id, createdAt }]);
+
+        // 補登買進或股利不會讓帳本更糟，即使舊資料本來就有超賣也要放行
+        if (input.type === 'SELL' || input.type === 'SPLIT') {
+          const [oversold] = findNewlyOversold(replayLedger(ledger).oversold, replay.oversold);
+          if (oversold) throw new SellExceedsHoldingError(oversold, id);
+        }
+
+        const created = await tx.transaction.create({
           data: {
-            transaction: serializeTxn(existing),
-            holdings: reconcileHoldings(allUserTxns.map(serializeTxn)),
+            ...toRow(userId, input),
+            id,
+            createdAt,
+            realizedGainLoss: realizedOf(replay.transactions, id),
           },
         });
-      }
-    }
+        // 若為補登較早的交易，後續賣出的損益也會改變
+        await writeRealizedChanges(tx, ledger, replay, new Set([input.symbol]));
 
-    // 在 DB 交易中原子執行：檢查超賣、寫入交易、重新結算損益
-    const result = await prisma.$transaction(async (tx) => {
-      // 撈取該標的歷史交易以檢驗與結算
-      const history = await tx.transaction.findMany({
-        where: { userId, symbol: input.symbol },
-        orderBy: { tradedAt: 'asc' },
+        return { created: true, transaction: serializeTxn(created), holdings: replay.holdings };
       });
 
-      const serializedHistory = history.map(serializeTxn);
-
-      // 若為賣出，檢查是否超賣
-      if (input.type === 'SELL') {
-        const currentHoldings = reconcileHoldings(serializedHistory);
-        const curHolding = currentHoldings.find((h) => h.symbol === input.symbol);
-        const availableShares = curHolding ? curHolding.shares : 0;
-
-        if (availableShares < input.shares - 1e-6) {
-          throw new Error(
-            JSON.stringify({
-              code: 'SELL_EXCEEDS_HOLDING',
-              message: `賣出股數（${input.shares}）超過目前持有股數（${availableShares}）`,
-              details: { symbol: input.symbol, available: availableShares, requested: input.shares },
-            })
-          );
-        }
+      const { created, ...data } = result;
+      if (created) notifyTradesCreated(userId, [data.transaction]);
+      return reply.status(created ? 201 : 200).send({ success: true, data });
+    } catch (err) {
+      if (err instanceof SellExceedsHoldingError) {
+        return reply.status(422).send(sellExceedsHolding(err));
       }
-
-      // 新增此筆交易並重算損益鏈
-      const tempId = 'temp_' + Date.now();
-      const newTxnData: TransactionData = {
-        id: tempId,
-        symbol: input.symbol,
-        type: input.type,
-        shares: input.shares,
-        price: input.price,
-        fee: input.fee,
-        tax: input.tax,
-        tradedAt: input.tradedAt,
-        note: input.note,
-      };
-
-      const recalculated = recalculateAllRealizedGains([...serializedHistory, newTxnData]);
-      const targetCalculated = recalculated.find((t) => t.id === tempId);
-
-      const created = await tx.transaction.create({
-        data: {
-          userId,
-          symbol: input.symbol,
-          type: input.type,
-          shares: input.shares,
-          price: input.price,
-          fee: input.fee,
-          tax: input.tax,
-          tradedAt: input.tradedAt,
-          note: input.note,
-          clientId: input.clientId,
-          realizedGainLoss: targetCalculated?.realizedGainLoss,
-        },
-      });
-
-      // 若為插單（交易日期早於某些既有交易），同步更新後續所有交易之損益
-      for (const item of recalculated) {
-        if (item.id !== tempId) {
-          await tx.transaction.update({
-            where: { id: item.id },
-            data: { realizedGainLoss: item.realizedGainLoss },
-          });
-        }
-      }
-
-      const allTxns = await tx.transaction.findMany({ where: { userId } });
-      const holdings = reconcileHoldings(allTxns.map(serializeTxn));
-
-      return {
-        transaction: serializeTxn(created),
-        holdings,
-      };
-    }).catch((err) => {
-      try {
-        const parsed = JSON.parse(err.message);
-        if (parsed.code === 'SELL_EXCEEDS_HOLDING') {
-          return { errorStatus: 422, errorData: parsed };
-        }
-      } catch {}
       throw err;
-    });
-
-    if ('errorStatus' in result) {
-      return reply.status(result.errorStatus).send({
-        success: false,
-        error: result.errorData,
-      });
     }
-
-    return reply.status(201).send({
-      success: true,
-      data: result,
-    });
   });
 
   // 修改交易
   fastify.put('/:id', async (request, reply) => {
-    const userId = request.user!.userId;
+    const userId = request.user.userId;
     const { id } = request.params as { id: string };
-    const parsed = transactionInputSchema.partial().safeParse(request.body);
-
-    if (!parsed.success) {
-      return reply.status(422).send({
-        success: false,
-        error: { code: 'VALIDATION_ERROR', message: '修改資料格式錯誤' },
-      });
+    const patch = transactionPatchSchema.safeParse(request.body);
+    if (!patch.success) {
+      return reply.status(422).send(validationError(patch.error, '修改資料格式錯誤'));
     }
 
-    const updatedResult = await prisma.$transaction(async (tx) => {
-      const existing = await tx.transaction.findFirst({ where: { id, userId } });
-      if (!existing) {
-        return null;
-      }
+    try {
+      const result = await withLedgerLock(userId, async (tx) => {
+        const ledger = await loadLedger(userId, tx);
+        const existing = isUuid(id) ? ledger.find((t) => t.id === id) : undefined;
+        if (!existing) return null;
 
-      const updatedSymbol = parsed.data.symbol ?? existing.symbol;
+        // 價格規則取決於合併後的交易類型，因此合併後再完整檢查一次
+        const merged = transactionInputSchema.safeParse({ ...existing, ...patch.data });
+        if (!merged.success) return { invalid: merged.error };
+        const input: TransactionInput = { ...merged.data, clientId: existing.clientId };
 
-      await tx.transaction.update({
-        where: { id },
-        data: {
-          symbol: updatedSymbol,
-          type: parsed.data.type ?? existing.type,
-          shares: parsed.data.shares ?? existing.shares,
-          price: parsed.data.price ?? existing.price,
-          fee: parsed.data.fee ?? existing.fee,
-          tax: parsed.data.tax ?? existing.tax,
-          tradedAt: parsed.data.tradedAt ?? existing.tradedAt,
-          note: parsed.data.note !== undefined ? parsed.data.note : existing.note,
-        },
-      });
+        const next = ledger.map((t) => (t.id === id ? { ...t, ...input } : t));
+        const replay = replayLedger(next);
+        const [oversold] = findNewlyOversold(replayLedger(ledger).oversold, replay.oversold);
+        if (oversold) throw new SellExceedsHoldingError(oversold, id);
 
-      // 重新結算該標的所有歷史交易
-      const symbolHistory = await tx.transaction.findMany({
-        where: { userId, symbol: updatedSymbol },
-      });
-
-      const recalculated = recalculateAllRealizedGains(symbolHistory.map(serializeTxn));
-      for (const item of recalculated) {
-        await tx.transaction.update({
-          where: { id: item.id },
-          data: { realizedGainLoss: item.realizedGainLoss },
+        const updated = await tx.transaction.update({
+          where: { id },
+          data: { ...toRow(userId, input), realizedGainLoss: realizedOf(replay.transactions, id) },
         });
-      }
+        await writeRealizedChanges(
+          tx,
+          ledger.filter((t) => t.id !== id),
+          replay,
+          new Set([existing.symbol, input.symbol])
+        );
 
-      const allTxns = await tx.transaction.findMany({ where: { userId } });
-      const holdings = reconcileHoldings(allTxns.map(serializeTxn));
-      const finalUpdated = await tx.transaction.findUnique({ where: { id } });
-
-      return {
-        transaction: serializeTxn(finalUpdated),
-        holdings,
-      };
-    });
-
-    if (!updatedResult) {
-      return reply.status(404).send({
-        success: false,
-        error: { code: 'TRANSACTION_NOT_FOUND', message: '找不到指定之交易紀錄' },
+        return { transaction: serializeTxn(updated), holdings: replay.holdings };
       });
-    }
 
-    return reply.send({
-      success: true,
-      data: updatedResult,
-    });
+      if (!result) return reply.status(404).send(notFound('找不到指定之交易紀錄'));
+      if ('invalid' in result && result.invalid) {
+        return reply.status(422).send(validationError(result.invalid, '修改資料格式錯誤'));
+      }
+      return reply.send({ success: true, data: result });
+    } catch (err) {
+      if (err instanceof SellExceedsHoldingError) {
+        return reply.status(422).send(sellExceedsHolding(err));
+      }
+      throw err;
+    }
   });
 
   // 刪除交易
   fastify.delete('/:id', async (request, reply) => {
-    const userId = request.user!.userId;
+    const userId = request.user.userId;
     const { id } = request.params as { id: string };
 
-    const deleteResult = await prisma.$transaction(async (tx) => {
-      const existing = await tx.transaction.findFirst({ where: { id, userId } });
-      if (!existing) {
-        return null;
-      }
+    try {
+      const result = await withLedgerLock(userId, async (tx) => {
+        const ledger = await loadLedger(userId, tx);
+        const existing = isUuid(id) ? ledger.find((t) => t.id === id) : undefined;
+        if (!existing) return null;
 
-      const symbol = existing.symbol;
-      await tx.transaction.delete({ where: { id } });
+        const remaining = ledger.filter((t) => t.id !== id);
+        const replay = replayLedger(remaining);
+        const [oversold] = findNewlyOversold(replayLedger(ledger).oversold, replay.oversold);
+        if (oversold) throw new SellExceedsHoldingError(oversold, id);
 
-      // 重新結算該標的剩餘歷史交易
-      const remainingSymbolTxns = await tx.transaction.findMany({
-        where: { userId, symbol },
+        await tx.transaction.delete({ where: { id } });
+        await writeRealizedChanges(tx, remaining, replay, new Set([existing.symbol]));
+        return { holdings: replay.holdings };
       });
-      const recalculated = recalculateAllRealizedGains(remainingSymbolTxns.map(serializeTxn));
-      for (const item of recalculated) {
-        await tx.transaction.update({
-          where: { id: item.id },
-          data: { realizedGainLoss: item.realizedGainLoss },
-        });
+
+      if (!result) return reply.status(404).send(notFound('找不到欲刪除的交易紀錄'));
+      return reply.send({ success: true, data: result });
+    } catch (err) {
+      if (err instanceof SellExceedsHoldingError) {
+        return reply.status(422).send(sellExceedsHolding(err));
       }
-
-      const allTxns = await tx.transaction.findMany({ where: { userId } });
-      const holdings = reconcileHoldings(allTxns.map(serializeTxn));
-
-      return { holdings };
-    });
-
-    if (!deleteResult) {
-      return reply.status(404).send({
-        success: false,
-        error: { code: 'TRANSACTION_NOT_FOUND', message: '找不到欲刪除的交易紀錄' },
-      });
+      throw err;
     }
-
-    return reply.send({
-      success: true,
-      data: deleteResult,
-    });
   });
 
   // 即時持股試算 (聚合即時報價與市值損益)
   fastify.get('/holdings', async (request, reply) => {
-    const userId = request.user!.userId;
-    const txns = await prisma.transaction.findMany({ where: { userId } });
-    const baseHoldings = reconcileHoldings(txns.map(serializeTxn));
+    const baseHoldings = replayLedger(await loadLedger(request.user.userId)).holdings;
 
     if (baseHoldings.length === 0) {
       return reply.send({
@@ -370,7 +288,7 @@ export async function transactionRoutes(
         marketValue,
         gainLoss,
         gainLossPercent,
-        currency: q?.currency ?? (/\.TW$/i.test(h.symbol) ? 'TWD' : 'USD'),
+        currency: q?.currency ?? currencyOfSymbol(h.symbol),
       };
     });
 
@@ -384,10 +302,10 @@ export async function transactionRoutes(
     });
   });
 
-  // 批次匯入交易
-  fastify.post('/batch', async (request, reply) => {
-    const userId = request.user!.userId;
-    const { items } = request.body as { items: any[] };
+  // 批次匯入交易：逐筆驗證、逐筆拒絕，以 clientId 保證冪等
+  fastify.post('/batch', { bodyLimit: BATCH_BODY_LIMIT }, async (request, reply) => {
+    const userId = request.user.userId;
+    const items = (request.body as { items?: unknown } | null | undefined)?.items;
 
     if (!Array.isArray(items) || items.length === 0) {
       return reply.status(422).send({
@@ -395,52 +313,126 @@ export async function transactionRoutes(
         error: { code: 'INVALID_INPUT', message: '未提供有效交易陣列' },
       });
     }
+    if (items.length > MAX_BATCH_ITEMS) {
+      return reply.status(422).send({
+        success: false,
+        error: { code: 'BATCH_TOO_LARGE', message: `單次最多匯入 ${MAX_BATCH_ITEMS} 筆交易` },
+      });
+    }
 
-    // 寫入資料庫並重新結算損益（原子事務）
-    const batchResult = await prisma.$transaction(async (tx) => {
-      for (const item of items) {
-        await tx.transaction.create({
-          data: {
-            userId,
-            symbol: String(item.symbol).toUpperCase(),
-            type: item.type === 'SELL' ? 'SELL' : 'BUY',
-            shares: Number(item.shares),
-            price: Number(item.price),
-            fee: Number(item.fee || 0),
-            tax: Number(item.tax || 0),
-            tradedAt: String(item.tradedAt),
-            note: item.note || null,
-          },
+    const rejected: RejectedItem[] = [];
+    const valid: Array<{ index: number; input: TransactionInput }> = [];
+    items.forEach((item, index) => {
+      const parsed = transactionInputSchema.safeParse(item);
+      if (parsed.success) {
+        valid.push({ index, input: parsed.data });
+        return;
+      }
+      const clientId = (item as { clientId?: unknown } | null)?.clientId;
+      rejected.push({
+        index,
+        clientId: typeof clientId === 'string' ? clientId : null,
+        code: 'VALIDATION_ERROR',
+        message: describeIssues(parsed.error),
+      });
+    });
+
+    const outcome = await withLedgerLock(userId, async (tx) => {
+      const ledger = await loadLedger(userId, tx);
+      const byClientId = new Map<string, SerializedTransaction>();
+      for (const t of ledger) if (t.clientId) byClientId.set(t.clientId, t);
+
+      // 已存在（或同一批內重複）的 clientId 直接略過
+      const seen = new Set<string>();
+      const existing: Array<{ index: number; transaction: SerializedTransaction }> = [];
+      const fresh: typeof valid = [];
+      let skippedCount = 0;
+      for (const entry of valid) {
+        const { clientId } = entry.input;
+        const stored = clientId ? byClientId.get(clientId) : undefined;
+        if (clientId && (stored || seen.has(clientId))) {
+          skippedCount += 1;
+          if (stored && !seen.has(clientId)) existing.push({ index: entry.index, transaction: stored });
+        } else {
+          fresh.push(entry);
+        }
+        if (clientId) seen.add(clientId);
+      }
+
+      const timestamps = allocateCreatedAt(ledger, fresh.length);
+      const indexById = new Map<string, number>();
+      const incoming: Array<TransactionInput & { id: string; createdAt: Date }> = fresh.map(
+        ({ index, input }, i) => {
+          const id = randomUUID();
+          indexById.set(id, index);
+          return { ...input, id, createdAt: timestamps[i] };
+        }
+      );
+
+      const plan = planBatch(ledger, incoming);
+      for (const { transaction, cause } of plan.rejected) {
+        rejected.push({
+          index: indexById.get(transaction.id)!,
+          clientId: transaction.clientId ?? null,
+          code: 'SELL_EXCEEDS_HOLDING',
+          message: describeOversold(cause, transaction.id),
         });
       }
 
-      // 依標的分組重新結算所有已實現損益
-      const allUserTxns = await tx.transaction.findMany({ where: { userId } });
-      const symbols = Array.from(new Set(allUserTxns.map((t) => t.symbol)));
-
-      for (const sym of symbols) {
-        const symTxns = allUserTxns.filter((t) => t.symbol === sym);
-        const recalculated = recalculateAllRealizedGains(symTxns.map(serializeTxn));
-        for (const item of recalculated) {
-          await tx.transaction.update({
-            where: { id: item.id },
-            data: { realizedGainLoss: item.realizedGainLoss },
-          });
-        }
+      const acceptedIds = new Set(plan.accepted.map((t) => t.id));
+      const realized = new Map(plan.replay.transactions.map((t) => [t.id, t.realizedGainLoss]));
+      const accepted = incoming.filter((t) => acceptedIds.has(t.id));
+      const created: Array<{ index: number; transaction: SerializedTransaction }> = [];
+      for (let i = 0; i < accepted.length; i += INSERT_CHUNK) {
+        const rows = await tx.transaction.createManyAndReturn({
+          data: accepted.slice(i, i + INSERT_CHUNK).map((t) => ({
+            ...toRow(userId, t),
+            id: t.id,
+            createdAt: t.createdAt,
+            realizedGainLoss: realized.get(t.id) ?? null,
+          })),
+        });
+        rows.forEach((row) =>
+          created.push({ index: indexById.get(row.id)!, transaction: serializeTxn(row) })
+        );
       }
+      await writeRealizedChanges(
+        tx,
+        ledger,
+        plan.replay,
+        new Set(accepted.map((t) => t.symbol))
+      );
 
-      const finalTxns = await tx.transaction.findMany({ where: { userId } });
-      const holdings = reconcileHoldings(finalTxns.map(serializeTxn));
-
-      return {
-        importedCount: items.length,
-        holdings,
-      };
+      return { created, existing, skippedCount, holdings: plan.replay.holdings };
     });
+
+    if (outcome.created.length > 0) {
+      notifyTradesCreated(
+        userId,
+        outcome.created.map((c) => c.transaction)
+      );
+    }
 
     return reply.send({
       success: true,
-      data: batchResult,
+      data: {
+        importedCount: outcome.created.length,
+        skippedCount: outcome.skippedCount,
+        rejected: rejected.sort((a, b) => a.index - b.index),
+        transactions: [...outcome.created, ...outcome.existing]
+          .sort((a, b) => a.index - b.index)
+          .map((x) => x.transaction),
+        holdings: outcome.holdings,
+      },
     });
   });
+}
+
+const notFound = (message: string) => ({
+  success: false,
+  error: { code: 'TRANSACTION_NOT_FOUND', message },
+});
+
+function realizedOf(transactions: readonly TransactionData[], id: string): number | null {
+  return transactions.find((t) => t.id === id)?.realizedGainLoss ?? null;
 }

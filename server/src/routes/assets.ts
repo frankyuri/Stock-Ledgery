@@ -2,17 +2,9 @@ import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../plugins/prisma.js';
 import { authenticate } from '../middlewares/auth.js';
+import { assetInputSchema } from '../schemas/asset.js';
 import { getExchangeRates } from '../services/market.js';
 import { round } from '../services/accounting.js';
-
-const assetInputSchema = z.object({
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  currency: z.string().min(1).max(8).default('TWD'),
-  cash: z.number().default(0),
-  securities: z.number().default(0),
-  other: z.number().default(0),
-  note: z.string().optional().nullable(),
-});
 
 export async function assetRoutes(fastify: FastifyInstance, _opts: FastifyPluginOptions) {
   fastify.addHook('preHandler', authenticate);
@@ -61,20 +53,19 @@ export async function assetRoutes(fastify: FastifyInstance, _opts: FastifyPlugin
     }
 
     const { date, currency, cash, securities, other, note } = parsed.data;
-    const normCurrency = currency.toUpperCase();
 
     const snapshot = await prisma.assetSnapshot.upsert({
       where: {
         userId_date_currency: {
           userId,
           date,
-          currency: normCurrency,
+          currency,
         },
       },
       create: {
         userId,
         date,
-        currency: normCurrency,
+        currency,
         cash,
         securities,
         other,
@@ -107,9 +98,12 @@ export async function assetRoutes(fastify: FastifyInstance, _opts: FastifyPlugin
     const userId = request.user!.userId;
     const { id } = request.params as { id: string };
 
-    await prisma.assetSnapshot.deleteMany({
-      where: { id, userId },
-    });
+    // 前端離線時產生的本機 id 不是 UUID，不可能存在於雲端
+    if (z.uuid().safeParse(id).success) {
+      await prisma.assetSnapshot.deleteMany({
+        where: { id, userId },
+      });
+    }
 
     return reply.send({ success: true });
   });
